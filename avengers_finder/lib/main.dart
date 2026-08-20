@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 void main() {
   runApp(const AvengersFinderApp());
@@ -34,6 +36,8 @@ class AppColors {
 
   static const success = Color(0xFF3DDC84);
   static const warning = Color(0xFFFFB020);
+
+  static const mapTacticalTint = Color(0xFF13202B);
 }
 
 ThemeData buildAppTheme() {
@@ -70,15 +74,7 @@ enum SignalStatus { active, weak, dormant }
 
 enum SightingStatus { confirmed, rumored, unverified, event }
 
-enum EventType {
-  appearance,
-  mission,
-  emergency,
-  training,
-  anomaly,
-  cityLevel,
-  global
-}
+enum EventType { appearance, mission, emergency, training, anomaly, cityLevel, global }
 
 enum EventStatus { active, monitoring, resolved }
 
@@ -86,9 +82,15 @@ enum ThreatLevel { low, medium, high, critical }
 
 enum MessagePriority { normal, high, classified }
 
-enum MapMode { global, regional }
+/// WORLD = full global view. CITY = focused regional view. FOLLOW = camera
+/// is actively tracking a followed hero's simulated movement.
+enum MapMode { world, city, follow }
 
 enum MarkerKind { hero, confirmed, rumored, event, anomaly }
+
+enum HeroSortMode { signal, recent, name, activity }
+
+enum MapStyleMode { dark, tactical }
 
 extension ThreatX on ThreatLevel {
   String get label => switch (this) {
@@ -188,56 +190,111 @@ extension MarkerKindX on MarkerKind {
       };
 }
 
-// =====================================================================
-// MODELS
-// =====================================================================
-
-class GeoPoint {
-  final double x; // normalized 0..1 (longitude)
-  final double y; // normalized 0..1 (latitude, 0 = north pole)
-  const GeoPoint(this.x, this.y);
+extension MapModeX on MapMode {
+  String get label => switch (this) {
+        MapMode.world => 'WORLD',
+        MapMode.city => 'CITY',
+        MapMode.follow => 'FOLLOW',
+      };
 }
 
-GeoPoint _fromLonLat(double lon, double lat) {
-  return GeoPoint((lon + 180) / 360, (90 - lat) / 180);
+extension HeroSortModeX on HeroSortMode {
+  String get label => switch (this) {
+        HeroSortMode.signal => 'SIGNAL',
+        HeroSortMode.recent => 'RECENT',
+        HeroSortMode.name => 'NAME',
+        HeroSortMode.activity => 'ACTIVITY',
+      };
 }
+
+// =====================================================================
+// GEOGRAPHY
+// =====================================================================
+//
+// The app now uses real latitude/longitude for map placement. Hero
+// locations remain a fictional/simulated intelligence feed — this is a
+// geography-accurate MAP, not a claim about real Avengers sightings.
 
 class CityRef {
   final String name;
-  final GeoPoint point;
-  const CityRef(this.name, this.point);
+  final LatLng point;
+  final bool fictional;
+  const CityRef(this.name, this.point, {this.fictional = false});
 }
 
+/// Seeded city references. Real cities use their real coordinates.
+/// Fictional MCU locations (Wakanda, Sokovia) use a plausible real-world
+/// reference point purely so they can be placed on the map; "Deep Space"
+/// uses a fixed placeholder point representing a satellite uplink station.
 const List<CityRef> kCities = [
-  CityRef('New York', GeoPoint(0.263, 0.323)),
-  CityRef('Washington', GeoPoint(0.256, 0.335)),
-  CityRef('London', GeoPoint(0.4997, 0.222)),
-  CityRef('Paris', GeoPoint(0.5065, 0.230)),
-  CityRef('Berlin', GeoPoint(0.5372, 0.219)),
-  CityRef('Oslo', GeoPoint(0.5299, 0.194)),
-  CityRef('Tokyo', GeoPoint(0.888, 0.303)),
-  CityRef('Mumbai', GeoPoint(0.7025, 0.394)),
-  CityRef('Cairo', GeoPoint(0.5867, 0.333)),
-  CityRef('Sydney', GeoPoint(0.92, 0.688)),
-  CityRef('Queens', GeoPoint(0.267, 0.320)),
-  CityRef('Brooklyn', GeoPoint(0.265, 0.328)),
-  CityRef('Wakanda', GeoPoint(0.560, 0.420)),
-  CityRef('Sokovia', GeoPoint(0.545, 0.235)),
-  CityRef('Deep Space', GeoPoint(0.5, 0.5)),
+  CityRef('New York', LatLng(40.7128, -74.0060)),
+  CityRef('Washington', LatLng(38.9072, -77.0369)),
+  CityRef('London', LatLng(51.5074, -0.1278)),
+  CityRef('Paris', LatLng(48.8566, 2.3522)),
+  CityRef('Berlin', LatLng(52.5200, 13.4050)),
+  CityRef('Oslo', LatLng(59.9139, 10.7522)),
+  CityRef('Tokyo', LatLng(35.6762, 139.6503)),
+  CityRef('Mumbai', LatLng(19.0760, 72.8777)),
+  CityRef('Cairo', LatLng(30.0444, 31.2357)),
+  CityRef('Sydney', LatLng(-33.8688, 151.2093)),
+  CityRef('Queens', LatLng(40.7282, -73.7949)),
+  CityRef('Brooklyn', LatLng(40.6782, -73.9442)),
+  CityRef('Wakanda', LatLng(-1.9441, 29.8739), fictional: true),
+  CityRef('Sokovia', LatLng(44.7866, 20.4489), fictional: true),
+  CityRef('Deep Space', LatLng(78.2232, 15.6267), fictional: true),
 ];
 
-GeoPoint _cityPoint(String name) => kCities
-    .firstWhere((c) => c.name == name, orElse: () => kCities.first)
-    .point;
+CityRef cityRef(String name) =>
+    kCities.firstWhere((c) => c.name == name, orElse: () => kCities.first);
+
+LatLng cityPoint(String name) => cityRef(name).point;
+
+/// Reference locations for the simulated "current user" position. Using a
+/// picklist avoids requesting real GPS permission for what is a fictional
+/// simulation.
+const List<CityRef> kReferenceCities = [
+  CityRef('New York', LatLng(40.7128, -74.0060)),
+  CityRef('London', LatLng(51.5074, -0.1278)),
+  CityRef('Tokyo', LatLng(35.6762, 139.6503)),
+  CityRef('Washington', LatLng(38.9072, -77.0369)),
+];
+
+const LatLng kWorldCenter = LatLng(20.0, 10.0);
+const double kWorldZoom = 2.4;
+
+double _deg2rad(double deg) => deg * pi / 180;
+
+/// Great-circle distance between two coordinates, in kilometers.
+double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+  const r = 6371.0;
+  final dLat = _deg2rad(lat2 - lat1);
+  final dLon = _deg2rad(lon2 - lon1);
+  final a = sin(dLat / 2) * sin(dLat / 2) +
+      cos(_deg2rad(lat1)) * cos(_deg2rad(lat2)) * sin(dLon / 2) * sin(dLon / 2);
+  final c = 2 * atan2(sqrt(a), sqrt(1 - a));
+  return r * c;
+}
+
+String formatDistance(double km) {
+  if (km < 1) return '${(km * 1000).round()} M';
+  if (km < 10) return '${km.toStringAsFixed(1)} KM';
+  return '${km.round()} KM';
+}
+
+// =====================================================================
+// MODELS
+// =====================================================================
 
 class HeroProfile {
   final String id;
   final String name;
   final String codename;
-  final Color accent;
+  final Color accent; // primary hero-specific accent color
+  final Color secondaryAccent;
+  final int avatarSeed;
   String region;
-  double x;
-  double y;
+  double latitude;
+  double longitude;
   double signal; // 0-100
   SignalStatus status;
   ThreatLevel threat;
@@ -250,9 +307,11 @@ class HeroProfile {
     required this.name,
     required this.codename,
     required this.accent,
+    required this.secondaryAccent,
+    required this.avatarSeed,
     required this.region,
-    required this.x,
-    required this.y,
+    required this.latitude,
+    required this.longitude,
     required this.signal,
     required this.status,
     required this.threat,
@@ -261,10 +320,15 @@ class HeroProfile {
     required this.lastSighting,
   });
 
+  LatLng get location => LatLng(latitude, longitude);
+
+  /// Deterministic portrait-style headshot. If this ever fails to load,
+  /// callers must fall back to hero initials inside the accent ring.
+  String get avatarUrl => 'https://i.pravatar.cc/300?img=$avatarSeed';
+
   String get initials {
     final parts = name.split(' ').where((p) => p.isNotEmpty).toList();
-    if (parts.length == 1)
-      return parts.first.substring(0, min(2, parts.first.length)).toUpperCase();
+    if (parts.length == 1) return parts.first.substring(0, min(2, parts.first.length)).toUpperCase();
     return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 }
@@ -275,6 +339,8 @@ class Sighting {
   final String heroName;
   final Color accent;
   final String location;
+  final double latitude;
+  final double longitude;
   final DateTime time;
   final SightingStatus status;
   final double confidence;
@@ -286,11 +352,15 @@ class Sighting {
     required this.heroName,
     required this.accent,
     required this.location,
+    required this.latitude,
+    required this.longitude,
     required this.time,
     required this.status,
     required this.confidence,
     required this.source,
   });
+
+  LatLng get point => LatLng(latitude, longitude);
 }
 
 class FinderEvent {
@@ -298,8 +368,8 @@ class FinderEvent {
   final String title;
   final EventType type;
   final String location;
-  final double x;
-  final double y;
+  final double latitude;
+  final double longitude;
   EventStatus status;
   final DateTime time;
   final List<String> relatedHeroes;
@@ -310,13 +380,15 @@ class FinderEvent {
     required this.title,
     required this.type,
     required this.location,
-    required this.x,
-    required this.y,
+    required this.latitude,
+    required this.longitude,
     required this.status,
     required this.time,
     required this.relatedHeroes,
     required this.summary,
   });
+
+  LatLng get point => LatLng(latitude, longitude);
 }
 
 class IntelligenceMessage {
@@ -352,7 +424,9 @@ class AppSettings {
   bool animationsOn = true;
   bool reducedMotion = false;
   bool autoCenter = true;
+  bool followModeEnabled = true;
   double simulationSpeed = 1.0;
+  MapStyleMode mapStyle = MapStyleMode.dark;
 }
 
 class AlertBanner {
@@ -371,16 +445,28 @@ class AlertBanner {
 }
 
 // =====================================================================
-// SEED DATA
+// SEED DATA — CENTRALIZED HERO IDENTITY (color + avatar per hero)
 // =====================================================================
+//
+// Every hero's color identity is defined exactly once, here, and reused
+// everywhere (list rows, map markers, profile screens, filters, buttons).
 
-const List<Color> _accentCycle = [
-  AppColors.crimson,
-  AppColors.tacticalBlue,
-  AppColors.gold,
-  AppColors.coolWhite,
-  AppColors.crimsonGlow,
-  AppColors.blueGlow,
+const List<(Color, Color)> _heroPalette = [
+  (Color(0xFFE23B3B), Color(0xFFE8B23D)), // Iron Man — red / gold
+  (Color(0xFF3E6FE0), Color(0xFFC7CDD6)), // Captain America — blue / white
+  (Color(0xFF4FA6FF), Color(0xFFB9E1FF)), // Thor — electric blue
+  (Color(0xFF3DDC84), Color(0xFF1F7A46)), // Hulk — green
+  (Color(0xFFD81E3F), Color(0xFF1A1A1A)), // Black Widow — crimson
+  (Color(0xFF8A5CF6), Color(0xFF4B2E91)), // Hawkeye — violet
+  (Color(0xFFE23BD0), Color(0xFF7A1FA0)), // Scarlet Witch — magenta
+  (Color(0xFFD8A94A), Color(0xFF3DDC84)), // Vision — gold / green
+  (Color(0xFFE0263F), Color(0xFF3E6FE0)), // Spider-Man — red / blue
+  (Color(0xFF7A4FE0), Color(0xFF2D2350)), // Black Panther — violet
+  (Color(0xFFE8792F), Color(0xFF6B1FA0)), // Doctor Strange — orange
+  (Color(0xFFD8433D), Color(0xFF8A2E2E)), // Ant-Man — red
+  (Color(0xFFD8A94A), Color(0xFF3E6FE0)), // Captain Marvel — gold / blue
+  (Color(0xFF9E2B2B), Color(0xFF1F3A5F)), // Falcon — dark red / blue
+  (Color(0xFF6D8AA8), Color(0xFF2E3B47)), // Winter Soldier — steel blue
 ];
 
 // =====================================================================
@@ -397,13 +483,28 @@ class AvengersFinderEngine extends ChangeNotifier {
   final List<IntelligenceMessage> messages = [];
   final List<AlertBanner> alerts = [];
 
-  MapMode mapMode = MapMode.global;
-  GeoPoint regionFocus = const GeoPoint(0.5, 0.4);
-  double zoom = 1.0;
+  // ---------------- map / camera state (persists across tab switches) ----
+  MapMode mapMode = MapMode.world;
+  LatLng mapCenter = kWorldCenter;
+  double mapZoom = kWorldZoom;
+  int cameraRequestId = 0; // bumped to request an animated camera move
 
+  // ---------------- follow system ----------------
+  final Set<String> followedHeroIds = {};
+  String? followingHeroId;
+
+  // ---------------- simulated reference location (no GPS permission) -----
+  String referenceCityName = 'New York';
+  double referenceLatitude = 40.7128;
+  double referenceLongitude = -74.0060;
+
+  // ---------------- filters / search / sort ----------------
   Set<MarkerKind> activeFilters = MarkerKind.values.toSet();
   final Set<String> heroNameFilters = {}; // empty == all heroes shown
+  bool filterActiveOnly = false;
+  bool filterFollowedOnly = false;
   String searchQuery = '';
+  HeroSortMode heroSort = HeroSortMode.signal;
 
   String? selectedHeroId;
   String? selectedEventId;
@@ -422,14 +523,10 @@ class AvengersFinderEngine extends ChangeNotifier {
   String _nextId(String prefix) => '$prefix-${_idCounter++}';
 
   // ---------------- derived metrics ----------------
-  int get activeHeroCount =>
-      heroes.where((h) => h.status != SignalStatus.dormant).length;
-  int get confirmedSightingCount =>
-      sightings.where((s) => s.status == SightingStatus.confirmed).length;
-  int get activeEventCount =>
-      events.where((e) => e.status == EventStatus.active).length;
-  int get anomalyCount =>
-      events.where((e) => e.type == EventType.anomaly).length;
+  int get activeHeroCount => heroes.where((h) => h.status != SignalStatus.dormant).length;
+  int get confirmedSightingCount => sightings.where((s) => s.status == SightingStatus.confirmed).length;
+  int get activeEventCount => events.where((e) => e.status == EventStatus.active).length;
+  int get anomalyCount => events.where((e) => e.type == EventType.anomaly).length;
   int get unreadMessageCount => messages.where((m) => !m.read).length;
 
   List<HeroProfile> get sortedActiveSignals {
@@ -438,18 +535,51 @@ class AvengersFinderEngine extends ChangeNotifier {
     return list;
   }
 
-  HeroProfile? get selectedHero => selectedHeroId == null
-      ? null
-      : heroes.where((h) => h.id == selectedHeroId).firstOrNull;
+  List<HeroProfile> get sortedHeroList {
+    final list = heroes.toList();
+    switch (heroSort) {
+      case HeroSortMode.signal:
+        list.sort((a, b) => b.signal.compareTo(a.signal));
+        break;
+      case HeroSortMode.recent:
+        list.sort((a, b) => b.lastSighting.compareTo(a.lastSighting));
+        break;
+      case HeroSortMode.name:
+        list.sort((a, b) => a.name.compareTo(b.name));
+        break;
+      case HeroSortMode.activity:
+        const order = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2};
+        list.sort((a, b) => (order[a.activity] ?? 3).compareTo(order[b.activity] ?? 3));
+        break;
+    }
+    return list;
+  }
 
-  FinderEvent? get selectedEvent => selectedEventId == null
-      ? null
-      : events.where((e) => e.id == selectedEventId).firstOrNull;
+  /// Heroes sorted by distance from the simulated reference location.
+  List<({HeroProfile hero, double km})> get nearbyHeroes {
+    final list = heroes
+        .map((h) => (hero: h, km: haversineKm(referenceLatitude, referenceLongitude, h.latitude, h.longitude)))
+        .toList();
+    list.sort((a, b) => a.km.compareTo(b.km));
+    return list;
+  }
+
+  HeroProfile? get selectedHero =>
+      selectedHeroId == null ? null : heroes.where((h) => h.id == selectedHeroId).firstOrNull;
+
+  FinderEvent? get selectedEvent =>
+      selectedEventId == null ? null : events.where((e) => e.id == selectedEventId).firstOrNull;
+
+  double distanceToReference(double lat, double lon) =>
+      haversineKm(referenceLatitude, referenceLongitude, lat, lon);
+
+  bool isFollowing(String heroId) => followedHeroIds.contains(heroId);
 
   bool _matchesFilters(HeroProfile h) {
     if (!activeFilters.contains(MarkerKind.hero)) return false;
-    if (heroNameFilters.isNotEmpty && !heroNameFilters.contains(h.id))
-      return false;
+    if (heroNameFilters.isNotEmpty && !heroNameFilters.contains(h.id)) return false;
+    if (filterActiveOnly && h.status == SignalStatus.dormant) return false;
+    if (filterFollowedOnly && !followedHeroIds.contains(h.id)) return false;
     if (searchQuery.isNotEmpty &&
         !h.name.toLowerCase().contains(searchQuery.toLowerCase()) &&
         !h.region.toLowerCase().contains(searchQuery.toLowerCase())) {
@@ -458,12 +588,10 @@ class AvengersFinderEngine extends ChangeNotifier {
     return true;
   }
 
-  List<HeroProfile> get visibleHeroMarkers =>
-      heroes.where(_matchesFilters).toList();
+  List<HeroProfile> get visibleHeroMarkers => heroes.where(_matchesFilters).toList();
 
   bool _eventMatchesFilter(FinderEvent e) {
-    final kind =
-        e.type == EventType.anomaly ? MarkerKind.anomaly : MarkerKind.event;
+    final kind = e.type == EventType.anomaly ? MarkerKind.anomaly : MarkerKind.event;
     if (!activeFilters.contains(kind)) return false;
     if (searchQuery.isNotEmpty &&
         !e.title.toLowerCase().contains(searchQuery.toLowerCase()) &&
@@ -473,8 +601,7 @@ class AvengersFinderEngine extends ChangeNotifier {
     return true;
   }
 
-  List<FinderEvent> get visibleEventMarkers =>
-      events.where(_eventMatchesFilter).toList();
+  List<FinderEvent> get visibleEventMarkers => events.where(_eventMatchesFilter).toList();
 
   bool _sightingMatchesFilter(Sighting s) {
     final kind = switch (s.status) {
@@ -487,12 +614,32 @@ class AvengersFinderEngine extends ChangeNotifier {
     return true;
   }
 
-  List<Sighting> get visibleSightingMarkers => sightings
-      .where(_sightingMatchesFilter)
-      .toList()
-      .reversed
-      .take(14)
-      .toList();
+  List<Sighting> get visibleSightingMarkers =>
+      sightings.where(_sightingMatchesFilter).toList().reversed.take(14).toList();
+
+  bool isKindVisible(MarkerKind k) => activeFilters.contains(k);
+
+  void setKindVisible(MarkerKind k, bool visible) {
+    if (visible) {
+      activeFilters.add(k);
+    } else {
+      activeFilters.remove(k);
+    }
+    notifyListeners();
+  }
+
+  bool get showSightings =>
+      activeFilters.contains(MarkerKind.confirmed) || activeFilters.contains(MarkerKind.rumored);
+
+  void setShowSightings(bool v) {
+    if (v) {
+      activeFilters.addAll([MarkerKind.confirmed, MarkerKind.rumored]);
+    } else {
+      activeFilters.remove(MarkerKind.confirmed);
+      activeFilters.remove(MarkerKind.rumored);
+    }
+    notifyListeners();
+  }
 
   // ---------------- seeding ----------------
 
@@ -517,30 +664,29 @@ class AvengersFinderEngine extends ChangeNotifier {
 
     for (var i = 0; i < roster.length; i++) {
       final (name, codename, region) = roster[i];
-      final pt = _cityPoint(region);
+      final pt = cityPoint(region);
+      final jitterLat = (_rng.nextDouble() - 0.5) * 0.6;
+      final jitterLon = (_rng.nextDouble() - 0.5) * 0.6;
       final signal = 35 + _rng.nextInt(60).toDouble();
+      final palette = _heroPalette[i % _heroPalette.length];
       heroes.add(HeroProfile(
         id: 'HERO-${1000 + i}',
         name: name,
         codename: codename,
-        accent: _accentCycle[i % _accentCycle.length],
+        accent: palette.$1,
+        secondaryAccent: palette.$2,
+        avatarSeed: 1 + (i * 4) % 70,
         region: region,
-        x: pt.x,
-        y: pt.y,
+        latitude: (pt.latitude + jitterLat).clamp(-85.0, 85.0),
+        longitude: (pt.longitude + jitterLon).clamp(-179.0, 179.0),
         signal: signal,
         status: signal > 60
             ? SignalStatus.active
             : (signal > 30 ? SignalStatus.weak : SignalStatus.dormant),
         threat: ThreatLevel.values[_rng.nextInt(ThreatLevel.values.length)],
         activity: ['HIGH', 'MEDIUM', 'LOW'][_rng.nextInt(3)],
-        missionStatus: [
-          'STANDBY',
-          'DEPLOYED',
-          'PATROL',
-          'RECON'
-        ][_rng.nextInt(4)],
-        lastSighting:
-            DateTime.now().subtract(Duration(minutes: _rng.nextInt(180))),
+        missionStatus: ['STANDBY', 'DEPLOYED', 'PATROL', 'RECON'][_rng.nextInt(4)],
+        lastSighting: DateTime.now().subtract(Duration(minutes: _rng.nextInt(180))),
       ));
     }
 
@@ -555,16 +701,12 @@ class AvengersFinderEngine extends ChangeNotifier {
           heroName: h.name,
           accent: h.accent,
           location: h.region,
+          latitude: h.latitude + (_rng.nextDouble() - 0.5) * 0.3,
+          longitude: h.longitude + (_rng.nextDouble() - 0.5) * 0.3,
           time: DateTime.now().subtract(Duration(minutes: _rng.nextInt(600))),
-          status: SightingStatus
-              .values[_rng.nextInt(3)], // confirmed / rumored / unverified
+          status: SightingStatus.values[_rng.nextInt(3)], // confirmed / rumored / unverified
           confidence: 55 + _rng.nextInt(45).toDouble(),
-          source: [
-            'SATELLITE',
-            'FIELD AGENT',
-            'CIVILIAN REPORT',
-            'DRONE SWEEP'
-          ][_rng.nextInt(4)],
+          source: ['SATELLITE', 'FIELD AGENT', 'CIVILIAN REPORT', 'DRONE SWEEP'][_rng.nextInt(4)],
         ),
       );
     }
@@ -575,21 +717,20 @@ class AvengersFinderEngine extends ChangeNotifier {
       title: 'AVENGERS ACTIVITY SPIKE',
       type: EventType.cityLevel,
       location: 'London',
-      x: _cityPoint('London').x,
-      y: _cityPoint('London').y,
+      latitude: cityPoint('London').latitude,
+      longitude: cityPoint('London').longitude,
       status: EventStatus.active,
       time: DateTime.now().subtract(const Duration(minutes: 42)),
       relatedHeroes: ['Hawkeye', 'Vision'],
-      summary:
-          'Coordinated hero signals detected converging near central London. Cause under review.',
+      summary: 'Coordinated hero signals detected converging near central London. Cause under review.',
     ));
     events.add(FinderEvent(
       id: _nextId('EVT'),
       title: 'EMERGENCY RESPONSE DEPLOYED',
       type: EventType.emergency,
       location: 'New York',
-      x: _cityPoint('New York').x,
-      y: _cityPoint('New York').y,
+      latitude: cityPoint('New York').latitude,
+      longitude: cityPoint('New York').longitude,
       status: EventStatus.monitoring,
       time: DateTime.now().subtract(const Duration(hours: 2)),
       relatedHeroes: ['Iron Man', 'Spider-Man'],
@@ -600,13 +741,12 @@ class AvengersFinderEngine extends ChangeNotifier {
       title: 'UNKNOWN ENERGY SIGNATURE',
       type: EventType.anomaly,
       location: 'Deep Space',
-      x: _cityPoint('Deep Space').x,
-      y: _cityPoint('Deep Space').y,
+      latitude: cityPoint('Deep Space').latitude,
+      longitude: cityPoint('Deep Space').longitude,
       status: EventStatus.monitoring,
       time: DateTime.now().subtract(const Duration(hours: 5)),
       relatedHeroes: ['Captain Marvel'],
-      summary:
-          'Unclassified energy reading picked up outside standard orbit range.',
+      summary: 'Unclassified energy reading picked up outside standard orbit range.',
     ));
 
     // initial messages
@@ -616,8 +756,7 @@ class AvengersFinderEngine extends ChangeNotifier {
       priority: MessagePriority.high,
       time: DateTime.now().subtract(const Duration(minutes: 12)),
       sender: 'FINDER NETWORK',
-      body:
-          'A new confirmed signal has been logged on the global grid. Review the Finder map for details.',
+      body: 'A new confirmed signal has been logged on the global grid. Review the Finder map for details.',
       relatedLocation: 'New York',
     ));
     messages.add(IntelligenceMessage(
@@ -626,8 +765,7 @@ class AvengersFinderEngine extends ChangeNotifier {
       priority: MessagePriority.normal,
       time: DateTime.now().subtract(const Duration(hours: 1)),
       sender: 'REGIONAL DESK',
-      body:
-          'Activity has increased across the Eastern network. Signal density remains within normal range.',
+      body: 'Activity has increased across the Eastern network. Signal density remains within normal range.',
       relatedLocation: 'New York',
     ));
     messages.add(IntelligenceMessage(
@@ -636,8 +774,7 @@ class AvengersFinderEngine extends ChangeNotifier {
       priority: MessagePriority.classified,
       time: DateTime.now().subtract(const Duration(hours: 3)),
       sender: 'OMEGA DESK',
-      body:
-          'An unknown energy signature has been logged outside standard orbit parameters. Access restricted pending review.',
+      body: 'An unknown energy signature has been logged outside standard orbit parameters. Access restricted pending review.',
       relatedEventId: events.last.id,
     ));
     messages.add(IntelligenceMessage(
@@ -646,29 +783,25 @@ class AvengersFinderEngine extends ChangeNotifier {
       priority: MessagePriority.normal,
       time: DateTime.now().subtract(const Duration(hours: 6)),
       sender: 'FIELD COMMAND',
-      body:
-          'Multiple hero signals are converging near a single coordinate. Monitoring for further movement.',
+      body: 'Multiple hero signals are converging near a single coordinate. Monitoring for further movement.',
       read: true,
     ));
   }
 
   // ---------------- simulation loop ----------------
 
-  int _scaled(int ms) =>
-      (ms / settings.simulationSpeed).round().clamp(200, 20000);
+  int _scaled(int ms) => (ms / settings.simulationSpeed).round().clamp(200, 20000);
 
   void _startLoop() {
     _timer?.cancel();
-    _timer =
-        Timer.periodic(Duration(milliseconds: _scaled(1500)), (_) => _tick());
+    _timer = Timer.periodic(Duration(milliseconds: _scaled(1500)), (_) => _tick());
   }
 
   void restartLoop() => _startLoop();
 
   void _tick() {
     for (final h in heroes) {
-      if (h.status == SignalStatus.dormant && _rng.nextDouble() > 0.05)
-        continue;
+      if (h.status == SignalStatus.dormant && _rng.nextDouble() > 0.05) continue;
 
       final delta = (_rng.nextDouble() * 14 - 7);
       h.signal = (h.signal + delta).clamp(5, 100);
@@ -677,13 +810,20 @@ class AvengersFinderEngine extends ChangeNotifier {
           : (h.signal > 25 ? SignalStatus.weak : SignalStatus.dormant);
 
       if (_rng.nextDouble() < 0.35) {
-        h.x = (h.x + (_rng.nextDouble() * 0.03 - 0.015)).clamp(0.03, 0.97);
-        h.y = (h.y + (_rng.nextDouble() * 0.02 - 0.01)).clamp(0.08, 0.92);
+        // Small real-world degree increments so markers visibly glide
+        // rather than teleport.
+        h.latitude = (h.latitude + (_rng.nextDouble() * 0.6 - 0.3)).clamp(-85.0, 85.0);
+        h.longitude = (h.longitude + (_rng.nextDouble() * 0.6 - 0.3)).clamp(-179.0, 179.0);
       }
 
       if (_rng.nextDouble() < 0.16) {
         h.lastSighting = DateTime.now();
         _addSighting(h);
+      }
+
+      if (followingHeroId == h.id && mapMode == MapMode.follow && settings.autoCenter && settings.followModeEnabled) {
+        mapCenter = h.location;
+        _bumpCamera();
       }
     }
 
@@ -703,15 +843,12 @@ class AvengersFinderEngine extends ChangeNotifier {
         heroName: h.name,
         accent: h.accent,
         location: h.region,
+        latitude: h.latitude + (_rng.nextDouble() - 0.5) * 0.05,
+        longitude: h.longitude + (_rng.nextDouble() - 0.5) * 0.05,
         time: DateTime.now(),
         status: status,
         confidence: 50 + _rng.nextInt(50).toDouble(),
-        source: [
-          'SATELLITE',
-          'FIELD AGENT',
-          'CIVILIAN REPORT',
-          'DRONE SWEEP'
-        ][_rng.nextInt(4)],
+        source: ['SATELLITE', 'FIELD AGENT', 'CIVILIAN REPORT', 'DRONE SWEEP'][_rng.nextInt(4)],
       ),
     );
     if (sightings.length > 200) sightings.removeRange(200, sightings.length);
@@ -735,22 +872,18 @@ class AvengersFinderEngine extends ChangeNotifier {
       EventType.cityLevel,
     ];
     final type = types[_rng.nextInt(types.length)];
-    final related = (heroes..shuffle(_rng))
-        .take(1 + _rng.nextInt(2))
-        .map((h) => h.name)
-        .toList();
+    final related = (heroes..shuffle(_rng)).take(1 + _rng.nextInt(2)).map((h) => h.name).toList();
     final evt = FinderEvent(
       id: _nextId('EVT'),
       title: '${type.label} REPORTED',
       type: type,
       location: city.name,
-      x: city.point.x,
-      y: city.point.y,
+      latitude: city.point.latitude,
+      longitude: city.point.longitude,
       status: EventStatus.active,
       time: DateTime.now(),
       relatedHeroes: related,
-      summary:
-          'Simulated ${type.label.toLowerCase()} logged near ${city.name}.',
+      summary: 'Simulated ${type.label.toLowerCase()} logged near ${city.name}.',
     );
     events.insert(0, evt);
     if (events.length > 80) events.removeRange(80, events.length);
@@ -763,8 +896,7 @@ class AvengersFinderEngine extends ChangeNotifier {
         priority: MessagePriority.normal,
         time: DateTime.now(),
         sender: 'REGIONAL DESK',
-        body:
-            '${type.label} logged near ${city.name}. Related signals: ${related.join(', ')}.',
+        body: '${type.label} logged near ${city.name}. Related signals: ${related.join(', ')}.',
         relatedLocation: city.name,
         relatedEventId: evt.id,
       ),
@@ -844,8 +976,8 @@ class AvengersFinderEngine extends ChangeNotifier {
     final chosen = (heroes.toList()..shuffle(_rng)).take(3).toList();
     final city = kCities[_rng.nextInt(kCities.length - 1)];
     for (final h in chosen) {
-      h.x = city.point.x + (_rng.nextDouble() * 0.02 - 0.01);
-      h.y = city.point.y + (_rng.nextDouble() * 0.02 - 0.01);
+      h.latitude = (city.point.latitude + (_rng.nextDouble() - 0.5) * 0.4).clamp(-85.0, 85.0);
+      h.longitude = (city.point.longitude + (_rng.nextDouble() - 0.5) * 0.4).clamp(-179.0, 179.0);
       h.signal = 85 + _rng.nextInt(15).toDouble();
       h.status = SignalStatus.active;
       h.region = city.name;
@@ -855,13 +987,12 @@ class AvengersFinderEngine extends ChangeNotifier {
       title: 'MULTIPLE HERO SIGNALS CONVERGING',
       type: EventType.global,
       location: city.name,
-      x: city.point.x,
-      y: city.point.y,
+      latitude: city.point.latitude,
+      longitude: city.point.longitude,
       status: EventStatus.active,
       time: DateTime.now(),
       relatedHeroes: chosen.map((h) => h.name).toList(),
-      summary:
-          'Several independent hero signals have converged on a single coordinate near ${city.name}.',
+      summary: 'Several independent hero signals have converged on a single coordinate near ${city.name}.',
     );
     events.insert(0, evt);
     _pushAlert(
@@ -879,13 +1010,12 @@ class AvengersFinderEngine extends ChangeNotifier {
       title: 'GLOBAL ENERGY SPIKE',
       type: EventType.global,
       location: 'Multiple Regions',
-      x: 0.5,
-      y: 0.35,
+      latitude: 15,
+      longitude: 10,
       status: EventStatus.active,
       time: DateTime.now(),
       relatedHeroes: const [],
-      summary:
-          'A simultaneous energy spike has been detected across several monitoring stations worldwide.',
+      summary: 'A simultaneous energy spike has been detected across several monitoring stations worldwide.',
     );
     events.insert(0, evt);
     _pushAlert(
@@ -904,13 +1034,12 @@ class AvengersFinderEngine extends ChangeNotifier {
       title: 'UNKNOWN ENTITY SIGNAL',
       type: EventType.anomaly,
       location: city.name,
-      x: city.point.x,
-      y: city.point.y,
+      latitude: city.point.latitude,
+      longitude: city.point.longitude,
       status: EventStatus.monitoring,
       time: DateTime.now(),
       relatedHeroes: const [],
-      summary:
-          'An unidentified signal pattern has appeared near ${city.name}. Origin unknown.',
+      summary: 'An unidentified signal pattern has appeared near ${city.name}. Origin unknown.',
     );
     events.insert(0, evt);
     _pushAlert(
@@ -923,18 +1052,18 @@ class AvengersFinderEngine extends ChangeNotifier {
   }
 
   void triggerOffWorldTransmission() {
+    final city = cityRef('Deep Space');
     final evt = FinderEvent(
       id: _nextId('EVT'),
       title: 'OFF-WORLD TRANSMISSION',
       type: EventType.anomaly,
       location: 'Deep Space',
-      x: _cityPoint('Deep Space').x,
-      y: _cityPoint('Deep Space').y,
+      latitude: city.point.latitude,
+      longitude: city.point.longitude,
       status: EventStatus.monitoring,
       time: DateTime.now(),
       relatedHeroes: const ['Captain Marvel'],
-      summary:
-          'A transmission of non-terrestrial origin has been intercepted by the satellite grid.',
+      summary: 'A transmission of non-terrestrial origin has been intercepted by the satellite grid.',
     );
     events.insert(0, evt);
     messages.insert(
@@ -945,8 +1074,7 @@ class AvengersFinderEngine extends ChangeNotifier {
         priority: MessagePriority.classified,
         time: DateTime.now(),
         sender: 'OMEGA DESK',
-        body:
-            'Off-world transmission intercepted. Analysis in progress. Access restricted.',
+        body: 'Off-world transmission intercepted. Analysis in progress. Access restricted.',
         relatedEventId: evt.id,
       ),
     );
@@ -990,6 +1118,21 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setFilterActiveOnly(bool v) {
+    filterActiveOnly = v;
+    notifyListeners();
+  }
+
+  void setFilterFollowedOnly(bool v) {
+    filterFollowedOnly = v;
+    notifyListeners();
+  }
+
+  void setHeroSort(HeroSortMode m) {
+    heroSort = m;
+    notifyListeners();
+  }
+
   void setSearch(String q) {
     searchQuery = q;
     notifyListeners();
@@ -1007,35 +1150,87 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setMapMode(MapMode mode) {
-    mapMode = mode;
-    notifyListeners();
-  }
+  // ---------------- map / camera control ----------------
 
-  void focusRegion(GeoPoint point) {
-    regionFocus = point;
-    mapMode = MapMode.regional;
-    zoom = 2.2;
+  void _bumpCamera() => cameraRequestId++;
+
+  void focusOnLatLng(LatLng point, {double zoom = 9, MapMode mode = MapMode.city}) {
+    mapCenter = point;
+    mapZoom = zoom;
+    mapMode = mode;
+    if (mode != MapMode.follow) followingHeroId = null;
+    _bumpCamera();
     notifyListeners();
   }
 
   void centerMap() {
-    mapMode = MapMode.global;
-    zoom = 1.0;
-    regionFocus = const GeoPoint(0.5, 0.4);
+    mapMode = MapMode.world;
+    mapCenter = kWorldCenter;
+    mapZoom = kWorldZoom;
+    followingHeroId = null;
+    _bumpCamera();
     notifyListeners();
   }
 
   void zoomIn() {
-    zoom = (zoom + 0.4).clamp(1.0, 3.5);
-    if (zoom > 1.05) mapMode = MapMode.regional;
+    mapZoom = (mapZoom + 1).clamp(2.0, 16.0);
+    _bumpCamera();
     notifyListeners();
   }
 
   void zoomOut() {
-    zoom = (zoom - 0.4).clamp(1.0, 3.5);
-    if (zoom <= 1.05) mapMode = MapMode.global;
+    mapZoom = (mapZoom - 1).clamp(2.0, 16.0);
+    _bumpCamera();
     notifyListeners();
+  }
+
+  /// Called by the map widget after a user drag/pinch gesture. Keeps
+  /// engine state in sync without re-triggering an animated camera jump,
+  /// and cancels follow mode per the "manual pan disables follow" rule.
+  void notifyManualPan(LatLng center, double zoom) {
+    mapCenter = center;
+    mapZoom = zoom;
+    if (mapMode == MapMode.follow) {
+      mapMode = MapMode.city;
+      followingHeroId = null;
+    }
+  }
+
+  void toggleFollow(String heroId) {
+    if (followedHeroIds.contains(heroId)) {
+      followedHeroIds.remove(heroId);
+      if (followingHeroId == heroId) {
+        followingHeroId = null;
+        if (mapMode == MapMode.follow) mapMode = MapMode.city;
+      }
+    } else {
+      followedHeroIds.add(heroId);
+      followingHeroId = heroId;
+      if (settings.autoCenter && settings.followModeEnabled) {
+        final h = heroes.where((h) => h.id == heroId).firstOrNull;
+        if (h != null) {
+          mapCenter = h.location;
+          mapZoom = max(mapZoom, 8);
+          mapMode = MapMode.follow;
+          _bumpCamera();
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  void setReferenceCity(String name) {
+    final c = kReferenceCities.firstWhere((c) => c.name == name, orElse: () => kReferenceCities.first);
+    referenceCityName = c.name;
+    referenceLatitude = c.point.latitude;
+    referenceLongitude = c.point.longitude;
+    notifyListeners();
+  }
+
+  void cycleReferenceCity() {
+    final idx = kReferenceCities.indexWhere((c) => c.name == referenceCityName);
+    final next = kReferenceCities[(idx + 1) % kReferenceCities.length];
+    setReferenceCity(next.name);
   }
 
   void markMessageRead(String id) {
@@ -1113,10 +1308,28 @@ class AvengersFinderEngine extends ChangeNotifier {
   void debugMoveSelectedHero() {
     final h = selectedHero ?? heroes.first;
     final city = kCities[_rng.nextInt(kCities.length - 1)];
-    h.x = city.point.x;
-    h.y = city.point.y;
+    h.latitude = city.point.latitude;
+    h.longitude = city.point.longitude;
     h.region = city.name;
     notifyListeners();
+  }
+
+  void debugSpawnHeroAtCity() {
+    final h = heroes[_rng.nextInt(heroes.length)];
+    final city = kCities[_rng.nextInt(kCities.length - 1)];
+    h.latitude = city.point.latitude;
+    h.longitude = city.point.longitude;
+    h.region = city.name;
+    h.signal = 90 + _rng.nextInt(10).toDouble();
+    h.status = SignalStatus.active;
+    h.lastSighting = DateTime.now();
+    _addSighting(h);
+    notifyListeners();
+  }
+
+  void debugFollowSelectedHero() {
+    final id = selectedHeroId ?? heroes.first.id;
+    toggleFollow(id);
   }
 
   void resetSimulation() {
@@ -1125,8 +1338,11 @@ class AvengersFinderEngine extends ChangeNotifier {
     events.clear();
     messages.clear();
     alerts.clear();
+    followedHeroIds.clear();
+    followingHeroId = null;
     _titleTaps = 0;
     _seed();
+    centerMap();
     restartLoop();
     notifyListeners();
   }
@@ -1149,12 +1365,12 @@ extension _FirstOrNull<T> on Iterable<T> {
 class SectionLabel extends StatelessWidget {
   final String text;
   final Color color;
-  const SectionLabel(this.text,
-      {super.key, this.color = AppColors.textSecondary});
+  const SectionLabel(this.text, {super.key, this.color = AppColors.textSecondary});
 
   @override
   Widget build(BuildContext context) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(width: 3, height: 12, color: AppColors.crimson),
         const SizedBox(width: 8),
@@ -1225,9 +1441,7 @@ class TacticalButton extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon,
-                    size: 15,
-                    color: primary ? accent : AppColors.textSecondary),
+                Icon(icon, size: 15, color: primary ? accent : AppColors.textSecondary),
                 const SizedBox(width: 8),
               ],
               Flexible(
@@ -1235,9 +1449,7 @@ class TacticalButton extends StatelessWidget {
                   label,
                   overflow: TextOverflow.ellipsis,
                   style: labelStyle(
-                    color: primary
-                        ? AppColors.textPrimary
-                        : AppColors.textSecondary,
+                    color: primary ? AppColors.textPrimary : AppColors.textSecondary,
                     size: 12,
                     spacing: 1.5,
                   ),
@@ -1270,35 +1482,81 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// Abstract, non-copyrighted hero emblem: geometric shape + initials.
+/// Portrait-style hero avatar: a circular headshot inside a hero-colored
+/// ring, with a deterministic initials + gradient fallback so the UI never
+/// shows a broken-image icon (offline, network failure, etc). This is the
+/// single source of hero visual identity — reused across every screen and
+/// the map markers.
 class HeroEmblem extends StatelessWidget {
   final HeroProfile hero;
   final double size;
-  const HeroEmblem({super.key, required this.hero, this.size = 44});
+  final bool showStatusDot;
+  const HeroEmblem({super.key, required this.hero, this.size = 44, this.showStatusDot = false});
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _fallback() {
     return Container(
-      width: size,
-      height: size,
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
         gradient: RadialGradient(
-          colors: [hero.accent.withOpacity(0.35), AppColors.panelAlt],
+          colors: [hero.accent.withOpacity(0.55), hero.secondaryAccent.withOpacity(0.35)],
         ),
-        border: Border.all(color: hero.accent.withOpacity(0.7), width: 1.4),
       ),
       child: Center(
         child: Text(
           hero.initials,
           style: TextStyle(
-            color: hero.accent,
-            fontSize: size * 0.34,
+            color: Colors.white,
+            fontSize: size * 0.32,
             fontWeight: FontWeight.bold,
             letterSpacing: 1,
           ),
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = Container(
+      width: size,
+      height: size,
+      padding: EdgeInsets.all(size * 0.045),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: SweepGradient(colors: [hero.accent, hero.secondaryAccent, hero.accent]),
+      ),
+      child: ClipOval(
+        child: Container(
+          color: AppColors.panelAlt,
+          child: Image.network(
+            hero.avatarUrl,
+            fit: BoxFit.cover,
+            loadingBuilder: (context, child, progress) => progress == null ? child : _fallback(),
+            errorBuilder: (context, error, stack) => _fallback(),
+          ),
+        ),
+      ),
+    );
+
+    if (!showStatusDot) return ring;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        ring,
+        Positioned(
+          right: -1,
+          bottom: -1,
+          child: Container(
+            width: size * 0.26,
+            height: size * 0.26,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: hero.status.color,
+              border: Border.all(color: AppColors.bg, width: 2),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1307,11 +1565,7 @@ class EmptyState extends StatelessWidget {
   final String title;
   final String subtitle;
   final IconData icon;
-  const EmptyState(
-      {super.key,
-      required this.title,
-      required this.subtitle,
-      this.icon = Icons.wifi_tethering_off});
+  const EmptyState({super.key, required this.title, required this.subtitle, this.icon = Icons.wifi_tethering_off});
 
   @override
   Widget build(BuildContext context) {
@@ -1321,18 +1575,12 @@ class EmptyState extends StatelessWidget {
         children: [
           Icon(icon, color: AppColors.textFaint, size: 34),
           const SizedBox(height: 14),
-          Text(title,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 13, spacing: 2)),
+          Text(title, style: labelStyle(color: AppColors.textSecondary, size: 13, spacing: 2)),
           const SizedBox(height: 6),
           Text(
             subtitle,
             textAlign: TextAlign.center,
-            style: labelStyle(
-                color: AppColors.textFaint,
-                size: 11,
-                spacing: 0.5,
-                weight: FontWeight.w400),
+            style: labelStyle(color: AppColors.textFaint, size: 11, spacing: 0.5, weight: FontWeight.w400),
           ),
         ],
       ),
@@ -1352,264 +1600,560 @@ String clock(DateTime t) =>
     '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 // =====================================================================
-// WORLD MAP PAINTER
+// REAL-WORLD MAP (flutter_map + OpenStreetMap/CARTO dark tiles)
 // =====================================================================
 
-class WorldMapPainter extends CustomPainter {
-  final double gridPhase;
-  final double pulsePhase;
-  final List<HeroProfile> heroMarkers;
-  final List<FinderEvent> eventMarkers;
-  final List<Sighting> sightingMarkers;
-  final String? selectedHeroId;
-  final String? selectedEventId;
-  final MapMode mode;
-  final GeoPoint focus;
-  final double zoom;
-  final bool glow;
-
-  WorldMapPainter({
-    required this.gridPhase,
-    required this.pulsePhase,
-    required this.heroMarkers,
-    required this.eventMarkers,
-    required this.sightingMarkers,
-    required this.selectedHeroId,
-    required this.selectedEventId,
-    required this.mode,
-    required this.focus,
-    required this.zoom,
-    required this.glow,
+class _MapMarkerData {
+  final String id;
+  final MarkerKind kind;
+  final LatLng point;
+  final Color color;
+  final String label;
+  final bool selected;
+  final bool pulsing;
+  final VoidCallback onTap;
+  final HeroProfile? hero;
+  final FinderEvent? event;
+  _MapMarkerData({
+    required this.id,
+    required this.kind,
+    required this.point,
+    required this.color,
+    required this.label,
+    required this.selected,
+    required this.pulsing,
+    required this.onTap,
+    this.hero,
+    this.event,
   });
+}
 
-  Offset _project(double nx, double ny, Size size) {
-    double x = nx;
-    double y = ny;
-    if (mode == MapMode.regional) {
-      x = 0.5 + (nx - focus.x) * zoom;
-      y = 0.5 + (ny - focus.y) * zoom;
-    }
-    return Offset(x * size.width, y * size.height);
+class _MarkerCluster {
+  final LatLng center;
+  final List<_MapMarkerData> items;
+  _MarkerCluster(this.center, this.items);
+}
+
+/// Groups markers of the same kind that fall within a zoom-relative
+/// distance of each other, so overlapping signals in the same city remain
+/// selectable instead of stacking into an unusable pile.
+List<_MarkerCluster> _clusterMarkers(List<_MapMarkerData> items, double zoom) {
+  final eps = (6.0 / pow(2, zoom - 2)).clamp(0.03, 10.0);
+  final remaining = items.toList();
+  final clusters = <_MarkerCluster>[];
+  while (remaining.isNotEmpty) {
+    final first = remaining.removeAt(0);
+    final group = [first];
+    remaining.removeWhere((m) {
+      if (m.kind != first.kind) return false;
+      final d = sqrt(pow(m.point.latitude - first.point.latitude, 2) +
+          pow(m.point.longitude - first.point.longitude, 2));
+      if (d < eps) {
+        group.add(m);
+        return true;
+      }
+      return false;
+    });
+    final avgLat = group.map((g) => g.point.latitude).reduce((a, b) => a + b) / group.length;
+    final avgLon = group.map((g) => g.point.longitude).reduce((a, b) => a + b) / group.length;
+    clusters.add(_MarkerCluster(LatLng(avgLat, avgLon), group));
+  }
+  return clusters;
+}
+
+class FinderMap extends StatefulWidget {
+  final AvengersFinderEngine engine;
+  final void Function({HeroProfile? hero, FinderEvent? event}) onSelect;
+  const FinderMap({super.key, required this.engine, required this.onSelect});
+
+  @override
+  State<FinderMap> createState() => _FinderMapState();
+}
+
+class _FinderMapState extends State<FinderMap> with TickerProviderStateMixin {
+  final MapController _mapController = MapController();
+  late int _lastCameraRequestId;
+  AnimationController? _cameraAnim;
+  bool _tilesFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastCameraRequestId = widget.engine.cameraRequestId;
   }
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    canvas.clipRect(rect);
+  void dispose() {
+    _cameraAnim?.dispose();
+    super.dispose();
+  }
 
-    // background
-    final bgPaint = Paint()
-      ..shader = const RadialGradient(
-        colors: [AppColors.bgAlt, AppColors.bg],
-        radius: 1.1,
-      ).createShader(rect);
-    canvas.drawRect(rect, bgPaint);
-
-    // grid (lat/long lines)
-    final gridPaint = Paint()
-      ..color = AppColors.panelBorder.withOpacity(0.5)
-      ..strokeWidth = 0.6;
-    const cols = 12;
-    const rows = 7;
-    for (var i = 0; i <= cols; i++) {
-      final nx = i / cols;
-      final p1 = _project(nx, 0, size);
-      final p2 = _project(nx, 1, size);
-      canvas.drawLine(p1, p2, gridPaint);
+  (LatLng, double) _currentCamera() {
+    try {
+      final camera = _mapController.camera;
+      return (camera.center, camera.zoom);
+    } catch (_) {
+      return (widget.engine.mapCenter, widget.engine.mapZoom);
     }
-    for (var j = 0; j <= rows; j++) {
-      final ny = j / rows;
-      final p1 = _project(0, ny, size);
-      final p2 = _project(1, ny, size);
-      canvas.drawLine(p1, p2, gridPaint);
-    }
+  }
 
-    // stylized continent blobs (abstract, not geographically traced)
-    final landPaint = Paint()
-      ..color = AppColors.panelAlt.withOpacity(0.9)
-      ..style = PaintingStyle.fill;
-    final landBorder = Paint()
-      ..color = AppColors.tacticalBlue.withOpacity(0.18)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
+  void _animateCamera(LatLng dest, double destZoom) {
+    final (startCenter, startZoom) = _currentCamera();
+    _cameraAnim?.dispose();
+    final controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 650));
+    _cameraAnim = controller;
+    final curve = CurvedAnimation(parent: controller, curve: Curves.easeInOutCubic);
+    controller.addListener(() {
+      final t = curve.value;
+      final lat = startCenter.latitude + (dest.latitude - startCenter.latitude) * t;
+      final lon = startCenter.longitude + (dest.longitude - startCenter.longitude) * t;
+      final zoom = startZoom + (destZoom - startZoom) * t;
+      try {
+        _mapController.move(LatLng(lat, lon), zoom);
+      } catch (_) {}
+    });
+    controller.forward();
+  }
 
-    void blob(List<Offset> normPoints) {
-      final path = Path();
-      final pts = normPoints.map((o) => _project(o.dx, o.dy, size)).toList();
-      if (pts.length < 3) return;
-      path.moveTo(pts[0].dx, pts[0].dy);
-      for (var i = 1; i < pts.length; i++) {
-        final prev = pts[i - 1];
-        final cur = pts[i];
-        path.quadraticBezierTo(
-          prev.dx + (cur.dx - prev.dx) * 0.5,
-          prev.dy + (cur.dy - prev.dy) * 0.5,
-          cur.dx,
-          cur.dy,
-        );
-      }
-      path.close();
-      canvas.drawPath(path, landPaint);
-      canvas.drawPath(path, landBorder);
-    }
-
-    // North America
-    blob([
-      const Offset(0.12, 0.16),
-      const Offset(0.30, 0.14),
-      const Offset(0.33, 0.28),
-      const Offset(0.26, 0.42),
-      const Offset(0.16, 0.40),
-      const Offset(0.08, 0.28),
-    ]);
-    // South America
-    blob([
-      const Offset(0.22, 0.48),
-      const Offset(0.30, 0.50),
-      const Offset(0.28, 0.72),
-      const Offset(0.20, 0.74),
-      const Offset(0.17, 0.55),
-    ]);
-    // Europe
-    blob([
-      const Offset(0.46, 0.15),
-      const Offset(0.58, 0.14),
-      const Offset(0.58, 0.26),
-      const Offset(0.48, 0.28),
-      const Offset(0.44, 0.20),
-    ]);
-    // Africa
-    blob([
-      const Offset(0.48, 0.30),
-      const Offset(0.60, 0.30),
-      const Offset(0.60, 0.55),
-      const Offset(0.52, 0.62),
-      const Offset(0.46, 0.48),
-    ]);
-    // Asia
-    blob([
-      const Offset(0.60, 0.12),
-      const Offset(0.92, 0.14),
-      const Offset(0.94, 0.36),
-      const Offset(0.78, 0.42),
-      const Offset(0.62, 0.34),
-    ]);
-    // Australia
-    blob([
-      const Offset(0.86, 0.62),
-      const Offset(0.97, 0.62),
-      const Offset(0.96, 0.74),
-      const Offset(0.86, 0.74),
-    ]);
-
-    // atmospheric glow center
-    if (glow) {
-      final glowPaint = Paint()
-        ..shader = RadialGradient(
-          colors: [AppColors.crimson.withOpacity(0.05), Colors.transparent],
-        ).createShader(Rect.fromCircle(
-            center: rect.center, radius: size.shortestSide * 0.7));
-      canvas.drawRect(rect, glowPaint);
-    }
-
-    // sighting markers (small dots)
-    for (final s in sightingMarkers) {
-      final pt = _cityPoint(s.location);
-      final o = _project(pt.x, pt.y, size);
-      if (!rect.contains(o)) continue;
-      final color = s.status.color;
-      canvas.drawCircle(o, 3.2, Paint()..color = color.withOpacity(0.7));
-    }
-
-    // event markers (diamonds)
-    for (final e in eventMarkers) {
-      final o = _project(e.x, e.y, size);
-      if (!rect.contains(o)) continue;
-      final isAnomaly = e.type == EventType.anomaly;
-      final color =
-          isAnomaly ? MarkerKind.anomaly.color : MarkerKind.event.color;
-      final selected = e.id == selectedEventId;
-      final pulse = 0.5 + 0.5 * sin(pulsePhase * 2 * pi);
-
-      if (selected || e.status == EventStatus.active) {
-        canvas.drawCircle(
-          o,
-          14 + pulse * 6,
-          Paint()..color = color.withOpacity(0.15 * (selected ? 1.4 : 1)),
-        );
-      }
-      final size2 = selected ? 9.0 : 7.0;
-      final path = Path()
-        ..moveTo(o.dx, o.dy - size2)
-        ..lineTo(o.dx + size2, o.dy)
-        ..lineTo(o.dx, o.dy + size2)
-        ..lineTo(o.dx - size2, o.dy)
-        ..close();
-      canvas.drawPath(path, Paint()..color = color);
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = Colors.black.withOpacity(0.4)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
-
-    // hero markers (circles with pulse rings)
-    for (final h in heroMarkers) {
-      final o = _project(h.x, h.y, size);
-      if (!rect.contains(o.translate(0, 0)) &&
-          (o.dx < -20 ||
-              o.dy < -20 ||
-              o.dx > size.width + 20 ||
-              o.dy > size.height + 20)) {
-        continue;
-      }
-      final selected = h.id == selectedHeroId;
-      final pulse = 0.5 + 0.5 * sin(pulsePhase * 2 * pi + h.x * 10);
-      final baseColor =
-          h.status == SignalStatus.dormant ? AppColors.textFaint : h.accent;
-
-      if (h.status == SignalStatus.active) {
-        canvas.drawCircle(
-          o,
-          12 + pulse * 8,
-          Paint()..color = baseColor.withOpacity(0.14),
-        );
-      }
-      if (selected) {
-        canvas.drawCircle(
-          o,
-          18,
-          Paint()
-            ..color = baseColor.withOpacity(0.9)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6,
-        );
-      }
-      canvas.drawCircle(o, selected ? 7.5 : 6, Paint()..color = baseColor);
-      canvas.drawCircle(
-        o,
-        selected ? 7.5 : 6,
-        Paint()
-          ..color = Colors.black.withOpacity(0.5)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
-
-    // outer vignette border
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..color = AppColors.panelBorder
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
+  void _openClusterPicker(BuildContext context, _MarkerCluster cluster) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _ClusterPickerSheet(cluster: cluster),
     );
   }
 
   @override
-  bool shouldRepaint(covariant WorldMapPainter oldDelegate) => true;
+  Widget build(BuildContext context) {
+    final engine = widget.engine;
+
+    if (engine.cameraRequestId != _lastCameraRequestId) {
+      _lastCameraRequestId = engine.cameraRequestId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _animateCamera(engine.mapCenter, engine.mapZoom);
+      });
+    }
+
+    final markers = <_MapMarkerData>[
+      for (final h in engine.visibleHeroMarkers)
+        _MapMarkerData(
+          id: h.id,
+          kind: MarkerKind.hero,
+          point: h.location,
+          color: h.status == SignalStatus.dormant ? AppColors.textFaint : h.accent,
+          label: h.name,
+          selected: h.id == engine.selectedHeroId,
+          pulsing: h.status == SignalStatus.active,
+          onTap: () => widget.onSelect(hero: h),
+          hero: h,
+        ),
+      for (final e in engine.visibleEventMarkers)
+        _MapMarkerData(
+          id: e.id,
+          kind: e.type == EventType.anomaly ? MarkerKind.anomaly : MarkerKind.event,
+          point: e.point,
+          color: e.type == EventType.anomaly ? MarkerKind.anomaly.color : MarkerKind.event.color,
+          label: e.title,
+          selected: e.id == engine.selectedEventId,
+          pulsing: e.status == EventStatus.active || e.type == EventType.anomaly,
+          onTap: () => widget.onSelect(event: e),
+          event: e,
+        ),
+      for (final s in engine.visibleSightingMarkers)
+        _MapMarkerData(
+          id: s.id,
+          kind: s.status == SightingStatus.confirmed ? MarkerKind.confirmed : MarkerKind.rumored,
+          point: s.point,
+          color: s.status.color,
+          label: '${s.heroName} sighting',
+          selected: false,
+          pulsing: false,
+          onTap: () {},
+        ),
+    ];
+
+    final clusters = _clusterMarkers(markers, engine.mapZoom);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: engine.mapCenter,
+            initialZoom: engine.mapZoom,
+            minZoom: 2,
+            maxZoom: 17,
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+            ),
+            onPositionChanged: (camera, hasGesture) {
+              if (hasGesture) {
+                engine.notifyManualPan(camera.center, camera.zoom);
+              }
+            },
+            onTap: (_, __) => widget.onSelect(),
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: engine.settings.mapStyle == MapStyleMode.dark
+                  ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+                  : 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png',
+              subdomains: const ['a', 'b', 'c', 'd'],
+              userAgentPackageName: 'com.avengersfinder.app',
+              maxZoom: 19,
+              errorTileCallback: (tile, error, stackTrace) {
+                if (mounted && !_tilesFailed) setState(() => _tilesFailed = true);
+              },
+            ),
+            MarkerLayer(
+              markers: [
+                for (final cluster in clusters)
+                  Marker(
+                    point: cluster.center,
+                    width: 64,
+                    height: 64,
+                    alignment: Alignment.center,
+                    child: cluster.items.length == 1
+                        ? _SingleMapMarker(data: cluster.items.first)
+                        : _ClusterMapMarker(
+                            cluster: cluster,
+                            onTap: () => _openClusterPicker(context, cluster),
+                          ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        if (engine.settings.mapStyle == MapStyleMode.tactical)
+          IgnorePointer(
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  colors: [Colors.transparent, AppColors.mapTacticalTint.withOpacity(0.35)],
+                  radius: 1.1,
+                ),
+              ),
+            ),
+          ),
+        Positioned(
+          left: 10,
+          bottom: 10,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(color: AppColors.bg.withOpacity(0.7), borderRadius: BorderRadius.circular(6)),
+            child: Text(
+              '© OpenStreetMap contributors © CARTO',
+              style: labelStyle(color: AppColors.textFaint, size: 7.5, spacing: 0.2, weight: FontWeight.w400),
+            ),
+          ),
+        ),
+        if (_tilesFailed)
+          Positioned.fill(
+            child: Container(
+              color: AppColors.bg.withOpacity(0.92),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.wifi_off_rounded, color: AppColors.textFaint, size: 30),
+                    const SizedBox(height: 10),
+                    Text('MAP CONNECTION UNAVAILABLE', style: labelStyle(color: AppColors.textSecondary, size: 11, spacing: 1.2)),
+                    const SizedBox(height: 4),
+                    Text(
+                      'SIGNALS ARE STILL AVAILABLE',
+                      textAlign: TextAlign.center,
+                      style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 0.6, weight: FontWeight.w400),
+                    ),
+                    const SizedBox(height: 14),
+                    TacticalButton(
+                      label: 'RETRY',
+                      primary: false,
+                      onPressed: () {
+                        setState(() => _tilesFailed = false);
+                        try {
+                          final (c, z) = _currentCamera();
+                          _mapController.move(c, z);
+                        } catch (_) {}
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ClusterPickerSheet extends StatelessWidget {
+  final _MarkerCluster cluster;
+  const _ClusterPickerSheet({required this.cluster});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+      decoration: const BoxDecoration(
+        color: AppColors.panel,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(color: AppColors.panelBorder, borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            SectionLabel('${cluster.items.length} SIGNALS AT THIS LOCATION'),
+            const SizedBox(height: 12),
+            for (final item in cluster.items)
+              InkWell(
+                onTap: () {
+                  Navigator.pop(context);
+                  item.onTap();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  child: Row(
+                    children: [
+                      Container(width: 10, height: 10, decoration: BoxDecoration(shape: BoxShape.circle, color: item.color)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(item.label.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 11.5, spacing: 0.6)),
+                      ),
+                      Text(item.kind.label, style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.5)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SingleMapMarker extends StatelessWidget {
+  final _MapMarkerData data;
+  const _SingleMapMarker({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: data.onTap,
+      behavior: HitTestBehavior.translucent,
+      child: switch (data.kind) {
+        MarkerKind.hero => _HeroMapMarker(data: data),
+        MarkerKind.event || MarkerKind.anomaly => _EventMapMarker(data: data),
+        MarkerKind.confirmed || MarkerKind.rumored => _SightingMapMarker(data: data),
+      },
+    );
+  }
+}
+
+class _HeroMapMarker extends StatefulWidget {
+  final _MapMarkerData data;
+  const _HeroMapMarker({required this.data});
+
+  @override
+  State<_HeroMapMarker> createState() => _HeroMapMarkerState();
+}
+
+class _HeroMapMarkerState extends State<_HeroMapMarker> with SingleTickerProviderStateMixin {
+  AnimationController? _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.data.pulsing) {
+      _pulse = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.data;
+    final size = d.selected ? 44.0 : 34.0;
+    return SizedBox(
+      width: 64,
+      height: 64,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (_pulse != null)
+            AnimatedBuilder(
+              animation: _pulse!,
+              builder: (context, _) {
+                final t = _pulse!.value;
+                return Container(
+                  width: size + t * 26,
+                  height: size + t * 26,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: d.color.withOpacity(0.18 * (1 - t))),
+                );
+              },
+            ),
+          if (d.selected)
+            Container(
+              width: size + 8,
+              height: size + 8,
+              decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: d.color, width: 2)),
+            ),
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: d.color, width: 2),
+              boxShadow: [BoxShadow(color: d.color.withOpacity(0.5), blurRadius: 6)],
+            ),
+            child: ClipOval(
+              child: d.hero != null
+                  ? Image.network(
+                      d.hero!.avatarUrl,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        color: AppColors.panelAlt,
+                        child: Center(
+                          child: Text(
+                            d.hero!.initials,
+                            style: TextStyle(color: Colors.white, fontSize: size * 0.32, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    )
+                  : Container(color: d.color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EventMapMarker extends StatefulWidget {
+  final _MapMarkerData data;
+  const _EventMapMarker({required this.data});
+
+  @override
+  State<_EventMapMarker> createState() => _EventMapMarkerState();
+}
+
+class _EventMapMarkerState extends State<_EventMapMarker> with SingleTickerProviderStateMixin {
+  AnimationController? _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.data.pulsing) {
+      _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.data;
+    final size = d.selected ? 22.0 : 16.0;
+    final isAnomaly = d.kind == MarkerKind.anomaly;
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (_pulse != null)
+            AnimatedBuilder(
+              animation: _pulse!,
+              builder: (context, _) {
+                final t = _pulse!.value;
+                return Container(
+                  width: size + t * 20,
+                  height: size + t * 20,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: d.color.withOpacity(0.16 * (1 - t))),
+                );
+              },
+            ),
+          Transform.rotate(
+            angle: pi / 4,
+            child: Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: d.color,
+                border: Border.all(color: Colors.black.withOpacity(0.4)),
+                boxShadow: isAnomaly ? [BoxShadow(color: d.color.withOpacity(0.6), blurRadius: 8)] : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SightingMapMarker extends StatelessWidget {
+  final _MapMarkerData data;
+  const _SightingMapMarker({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 9,
+      height: 9,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: data.color.withOpacity(0.75),
+        border: Border.all(color: Colors.black.withOpacity(0.3)),
+      ),
+    );
+  }
+}
+
+class _ClusterMapMarker extends StatelessWidget {
+  final _MarkerCluster cluster;
+  final VoidCallback onTap;
+  const _ClusterMapMarker({required this.cluster, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = cluster.items.first.color;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.translucent,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppColors.bg.withOpacity(0.9),
+          border: Border.all(color: color, width: 2),
+        ),
+        child: Center(
+          child: Text('${cluster.items.length}', style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.bold)),
+        ),
+      ),
+    );
+  }
 }
 
 // =====================================================================
@@ -1624,8 +2168,7 @@ class BootScreen extends StatefulWidget {
   State<BootScreen> createState() => _BootScreenState();
 }
 
-class _BootScreenState extends State<BootScreen>
-    with SingleTickerProviderStateMixin {
+class _BootScreenState extends State<BootScreen> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   final List<String> _lines = const [
     'INITIALIZING GLOBAL NETWORK...',
@@ -1684,8 +2227,7 @@ class _BootScreenState extends State<BootScreen>
                       height: 74,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border:
-                            Border.all(color: AppColors.crimson, width: 1.5),
+                        border: Border.all(color: AppColors.crimson, width: 1.5),
                       ),
                       child: Center(
                         child: Container(
@@ -1708,8 +2250,7 @@ class _BootScreenState extends State<BootScreen>
                         )),
                     const SizedBox(height: 6),
                     Text('A-FINDER // GLOBAL HERO INTELLIGENCE NETWORK',
-                        style: labelStyle(
-                            color: AppColors.textFaint, size: 9, spacing: 1.4)),
+                        style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 1.4)),
                     const SizedBox(height: 34),
                     SizedBox(
                       width: 240,
@@ -1782,8 +2323,7 @@ class _BootGridPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _BootGridPainter oldDelegate) =>
-      oldDelegate.progress != progress;
+  bool shouldRepaint(covariant _BootGridPainter oldDelegate) => oldDelegate.progress != progress;
 }
 
 // =====================================================================
@@ -1819,46 +2359,36 @@ class WelcomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                'TRACK HERO ACTIVITY WORLDWIDE.',
+                'TRACK HERO ACTIVITY WORLDWIDE ON A REAL MAP.',
                 textAlign: TextAlign.center,
-                style: labelStyle(
-                    color: AppColors.textSecondary, size: 12, spacing: 1.4),
+                style: labelStyle(color: AppColors.textSecondary, size: 12, spacing: 1.4),
               ),
               const SizedBox(height: 36),
               Row(
                 children: [
-                  Expanded(
-                      child: _featureChip('LIVE SIGNALS', AppColors.crimson)),
+                  Expanded(child: _featureChip('LIVE SIGNALS', AppColors.crimson)),
                   const SizedBox(width: 10),
-                  Expanded(
-                      child: _featureChip('SIGHTINGS', AppColors.tacticalBlue)),
+                  Expanded(child: _featureChip('SIGHTINGS', AppColors.tacticalBlue)),
                 ],
               ),
               const SizedBox(height: 10),
               Row(
                 children: [
-                  Expanded(
-                      child: _featureChip('ACTIVE EVENTS', AppColors.gold)),
+                  Expanded(child: _featureChip('ACTIVE EVENTS', AppColors.gold)),
                   const SizedBox(width: 10),
-                  Expanded(
-                      child: _featureChip(
-                          'CLASSIFIED INTEL', AppColors.coolWhite)),
+                  Expanded(child: _featureChip('CLASSIFIED INTEL', AppColors.coolWhite)),
                 ],
               ),
               const Spacer(),
               SizedBox(
                 width: double.infinity,
-                child: TacticalButton(
-                    label: 'START FINDER',
-                    onPressed: onStart,
-                    icon: Icons.travel_explore_rounded),
+                child: TacticalButton(label: 'START FINDER', onPressed: onStart, icon: Icons.travel_explore_rounded),
               ),
               const SizedBox(height: 16),
               Text(
                 'INTERACT WITH THE MAP TO EXPLORE ACTIVE SIGNALS',
                 textAlign: TextAlign.center,
-                style: labelStyle(
-                    color: AppColors.textFaint, size: 9.5, spacing: 1),
+                style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 1),
               ),
               const SizedBox(height: 28),
             ],
@@ -1880,19 +2410,15 @@ class WelcomeScreen extends StatelessWidget {
         children: [
           Icon(Icons.circle, size: 8, color: color),
           const SizedBox(height: 6),
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 9.5, spacing: 0.8),
+          Text(label, style: labelStyle(color: AppColors.textSecondary, size: 9.5, spacing: 0.8),
               textAlign: TextAlign.center),
         ],
       ),
     );
   }
 
-  Widget labelText(String text, {double size = 11, double spacing = 1}) => Text(
-      text,
-      style:
-          labelStyle(color: AppColors.textFaint, size: size, spacing: spacing));
+  Widget labelText(String text, {double size = 11, double spacing = 1}) =>
+      Text(text, style: labelStyle(color: AppColors.textFaint, size: size, spacing: spacing));
 }
 
 // =====================================================================
@@ -1942,11 +2468,9 @@ class _AppFlowRootState extends State<AppFlowRoot> {
   Widget build(BuildContext context) {
     switch (_stage) {
       case _FlowStage.boot:
-        return BootScreen(
-            onComplete: () => setState(() => _stage = _FlowStage.welcome));
+        return BootScreen(onComplete: () => setState(() => _stage = _FlowStage.welcome));
       case _FlowStage.welcome:
-        return WelcomeScreen(
-            onStart: () => setState(() => _stage = _FlowStage.main));
+        return WelcomeScreen(onStart: () => setState(() => _stage = _FlowStage.main));
       case _FlowStage.main:
         return MainShell(engine: engine);
     }
@@ -2006,31 +2530,24 @@ class _MainShellState extends State<MainShell> {
                     width: 9,
                     height: 9,
                     margin: const EdgeInsets.only(right: 8),
-                    decoration: const BoxDecoration(
-                        color: AppColors.crimson, shape: BoxShape.circle),
+                    decoration: const BoxDecoration(color: AppColors.crimson, shape: BoxShape.circle),
                   ),
-                  Text(_titles[_tab],
-                      style: labelStyle(
-                          color: AppColors.textPrimary, size: 14, spacing: 3)),
+                  Text(_titles[_tab], style: labelStyle(color: AppColors.textPrimary, size: 14, spacing: 3)),
                 ],
               ),
             ),
             actions: [
               if (engine.classifiedUnlocked)
                 IconButton(
-                  icon: const Icon(Icons.security_rounded,
-                      color: AppColors.gold, size: 20),
+                  icon: const Icon(Icons.security_rounded, color: AppColors.gold, size: 20),
                   onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) => ClassifiedScreen(engine: engine)),
+                    MaterialPageRoute(builder: (_) => ClassifiedScreen(engine: engine)),
                   ),
                 ),
               IconButton(
-                icon: const Icon(Icons.settings_outlined,
-                    color: AppColors.textSecondary, size: 20),
+                icon: const Icon(Icons.settings_outlined, color: AppColors.textSecondary, size: 20),
                 onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                      builder: (_) => SettingsScreen(engine: engine)),
+                  MaterialPageRoute(builder: (_) => SettingsScreen(engine: engine)),
                 ),
               ),
               const SizedBox(width: 4),
@@ -2070,9 +2587,7 @@ class _MainShellState extends State<MainShell> {
                               children: [
                                 Icon(_icons[i],
                                     size: 20,
-                                    color: selected
-                                        ? AppColors.crimson
-                                        : AppColors.textFaint),
+                                    color: selected ? AppColors.crimson : AppColors.textFaint),
                                 if (badge > 0)
                                   Positioned(
                                     right: -6,
@@ -2083,13 +2598,11 @@ class _MainShellState extends State<MainShell> {
                                         color: AppColors.crimson,
                                         shape: BoxShape.circle,
                                       ),
-                                      constraints: const BoxConstraints(
-                                          minWidth: 14, minHeight: 14),
+                                      constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
                                       child: Text(
                                         '$badge',
                                         textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                            color: Colors.white, fontSize: 8),
+                                        style: const TextStyle(color: Colors.white, fontSize: 8),
                                       ),
                                     ),
                                   ),
@@ -2098,9 +2611,7 @@ class _MainShellState extends State<MainShell> {
                             const SizedBox(height: 4),
                             Text(_titles[i],
                                 style: labelStyle(
-                                  color: selected
-                                      ? AppColors.crimson
-                                      : AppColors.textFaint,
+                                  color: selected ? AppColors.crimson : AppColors.textFaint,
                                   size: 8.5,
                                   spacing: 0.6,
                                 )),
@@ -2135,9 +2646,7 @@ class _AlertStack extends StatelessWidget {
             color: AppColors.panel.withOpacity(0.97),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: a.color.withOpacity(0.6)),
-            boxShadow: [
-              BoxShadow(color: a.color.withOpacity(0.25), blurRadius: 12)
-            ],
+            boxShadow: [BoxShadow(color: a.color.withOpacity(0.25), blurRadius: 12)],
           ),
           child: Row(
             children: [
@@ -2147,15 +2656,9 @@ class _AlertStack extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(a.title,
-                        style: labelStyle(
-                            color: a.color, size: 10.5, spacing: 1.4)),
+                    Text(a.title, style: labelStyle(color: a.color, size: 10.5, spacing: 1.4)),
                     Text(a.subtitle,
-                        style: labelStyle(
-                            color: AppColors.textSecondary,
-                            size: 10,
-                            spacing: 0.6,
-                            weight: FontWeight.w400)),
+                        style: labelStyle(color: AppColors.textSecondary, size: 10, spacing: 0.6, weight: FontWeight.w400)),
                   ],
                 ),
               ),
@@ -2168,7 +2671,7 @@ class _AlertStack extends StatelessWidget {
 }
 
 // =====================================================================
-// FINDER SCREEN
+// FINDER SCREEN — real map is the primary visual element
 // =====================================================================
 
 class FinderScreen extends StatefulWidget {
@@ -2179,35 +2682,48 @@ class FinderScreen extends StatefulWidget {
   State<FinderScreen> createState() => _FinderScreenState();
 }
 
-class _FinderScreenState extends State<FinderScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseController;
+class _FinderScreenState extends State<FinderScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
-  final GlobalKey _mapAreaKey = GlobalKey();
+  final FocusNode _searchFocus = FocusNode();
+  bool _traySection = true;
 
   @override
   void initState() {
     super.initState();
-    _pulseController =
-        AnimationController(vsync: this, duration: const Duration(seconds: 3))
-          ..repeat();
+    _searchFocus.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
-    _pulseController.dispose();
     _searchCtrl.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
   void _openMarkerSheet({HeroProfile? hero, FinderEvent? event}) {
+    if (hero == null && event == null) return;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) =>
-          MarkerDetailSheet(engine: widget.engine, hero: hero, event: event),
+      builder: (_) => MarkerDetailSheet(engine: widget.engine, hero: hero, event: event),
     );
+  }
+
+  void _selectAndFocus({HeroProfile? hero, FinderEvent? event}) {
+    final engine = widget.engine;
+    if (hero != null) {
+      engine.selectHero(hero.id);
+      engine.focusOnLatLng(hero.location, zoom: max(engine.mapZoom, 6));
+    } else if (event != null) {
+      engine.selectEvent(event.id);
+      engine.focusOnLatLng(event.point, zoom: max(engine.mapZoom, 6));
+    }
+    _searchFocus.unfocus();
+    _searchCtrl.clear();
+    engine.setSearch('');
+    setState(() {});
+    _openMarkerSheet(hero: hero, event: event);
   }
 
   void _openFilters() {
@@ -2222,26 +2738,33 @@ class _FinderScreenState extends State<FinderScreen>
   @override
   Widget build(BuildContext context) {
     final engine = widget.engine;
+    final query = _searchCtrl.text.trim();
+    final searching = query.isNotEmpty;
+    final heroResults = searching
+        ? engine.heroes
+            .where((h) => h.name.toLowerCase().contains(query.toLowerCase()) || h.region.toLowerCase().contains(query.toLowerCase()))
+            .take(5)
+            .toList()
+        : <HeroProfile>[];
+    final eventResults = searching
+        ? engine.events
+            .where((e) => e.title.toLowerCase().contains(query.toLowerCase()) || e.location.toLowerCase().contains(query.toLowerCase()))
+            .take(5)
+            .toList()
+        : <FinderEvent>[];
+
     return SafeArea(
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
             child: Row(
               children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                      color: AppColors.success, shape: BoxShape.circle),
-                ),
+                Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppColors.success, shape: BoxShape.circle)),
                 const SizedBox(width: 6),
-                Text('GLOBAL NETWORK ONLINE',
-                    style: labelStyle(
-                        color: AppColors.success, size: 10, spacing: 1.2)),
+                Text('SIMULATION NETWORK ONLINE', style: labelStyle(color: AppColors.success, size: 9.5, spacing: 1)),
                 const Spacer(),
-                Text('${engine.activeHeroCount} ACTIVE HEROES',
-                    style: labelStyle(size: 10, spacing: 0.6)),
+                Text('${engine.activeHeroCount} ACTIVE HEROES', style: labelStyle(size: 9.5, spacing: 0.5)),
               ],
             ),
           ),
@@ -2256,34 +2779,39 @@ class _FinderScreenState extends State<FinderScreen>
                     decoration: BoxDecoration(
                       color: AppColors.panel,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.panelBorder),
+                      border: Border.all(
+                          color: _searchFocus.hasFocus ? AppColors.crimson.withOpacity(0.6) : AppColors.panelBorder),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.search,
-                            color: AppColors.textFaint, size: 17),
+                        const Icon(Icons.search, color: AppColors.textFaint, size: 17),
                         const SizedBox(width: 8),
                         Expanded(
                           child: TextField(
                             controller: _searchCtrl,
-                            onChanged: engine.setSearch,
-                            style: labelStyle(
-                                color: AppColors.textPrimary,
-                                size: 12,
-                                spacing: 0.4,
-                                weight: FontWeight.w400),
+                            focusNode: _searchFocus,
+                            onChanged: (v) {
+                              engine.setSearch(v);
+                              setState(() {});
+                            },
+                            style: labelStyle(color: AppColors.textPrimary, size: 12, spacing: 0.4, weight: FontWeight.w400),
                             decoration: InputDecoration(
                               isDense: true,
                               border: InputBorder.none,
                               hintText: 'SEARCH HEROES, EVENTS, LOCATIONS...',
-                              hintStyle: labelStyle(
-                                  color: AppColors.textFaint,
-                                  size: 10.5,
-                                  spacing: 0.4,
-                                  weight: FontWeight.w400),
+                              hintStyle: labelStyle(color: AppColors.textFaint, size: 10, spacing: 0.4, weight: FontWeight.w400),
                             ),
                           ),
                         ),
+                        if (searching)
+                          InkWell(
+                            onTap: () {
+                              _searchCtrl.clear();
+                              engine.setSearch('');
+                              setState(() {});
+                            },
+                            child: const Icon(Icons.close_rounded, color: AppColors.textFaint, size: 16),
+                          ),
                       ],
                     ),
                   ),
@@ -2294,13 +2822,19 @@ class _FinderScreenState extends State<FinderScreen>
                   child: Container(
                     width: 40,
                     height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.panel,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.panelBorder),
+                    decoration: BoxDecoration(color: AppColors.panel, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.panelBorder)),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        const Icon(Icons.tune_rounded, color: AppColors.textSecondary, size: 18),
+                        if (engine.activeFilters.length < MarkerKind.values.length || engine.heroNameFilters.isNotEmpty)
+                          Positioned(
+                            right: 6,
+                            top: 6,
+                            child: Container(width: 6, height: 6, decoration: const BoxDecoration(color: AppColors.crimson, shape: BoxShape.circle)),
+                          ),
+                      ],
                     ),
-                    child: const Icon(Icons.tune_rounded,
-                        color: AppColors.textSecondary, size: 18),
                   ),
                 ),
               ],
@@ -2308,7 +2842,6 @@ class _FinderScreenState extends State<FinderScreen>
           ),
           const SizedBox(height: 10),
           Expanded(
-            flex: 5,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: ClipRRect(
@@ -2316,35 +2849,9 @@ class _FinderScreenState extends State<FinderScreen>
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: GestureDetector(
-                        key: _mapAreaKey,
-                        onScaleUpdate: (details) {
-                          if (details.scale > 1.03) engine.zoomIn();
-                          if (details.scale < 0.97) engine.zoomOut();
-                        },
-                        onTapUp: (details) =>
-                            _handleMapTap(details.localPosition),
-                        child: AnimatedBuilder(
-                          animation: _pulseController,
-                          builder: (context, _) {
-                            return CustomPaint(
-                              painter: WorldMapPainter(
-                                gridPhase: 0,
-                                pulsePhase: _pulseController.value,
-                                heroMarkers: engine.visibleHeroMarkers,
-                                eventMarkers: engine.visibleEventMarkers,
-                                sightingMarkers: engine.visibleSightingMarkers,
-                                selectedHeroId: engine.selectedHeroId,
-                                selectedEventId: engine.selectedEventId,
-                                mode: engine.mapMode,
-                                focus: engine.regionFocus,
-                                zoom: engine.zoom,
-                                glow: engine.settings.hudGlowOn,
-                              ),
-                              size: Size.infinite,
-                            );
-                          },
-                        ),
+                      child: FinderMap(
+                        engine: engine,
+                        onSelect: ({hero, event}) => _openMarkerSheet(hero: hero, event: event),
                       ),
                     ),
                     Positioned(
@@ -2356,216 +2863,252 @@ class _FinderScreenState extends State<FinderScreen>
                           const SizedBox(height: 6),
                           _mapCtrlBtn(Icons.remove, engine.zoomOut),
                           const SizedBox(height: 6),
-                          _mapCtrlBtn(
-                              Icons.gps_fixed_rounded, engine.centerMap),
+                          _mapCtrlBtn(Icons.gps_fixed_rounded, () {
+                            final h = engine.selectedHero;
+                            if (h != null) {
+                              engine.focusOnLatLng(h.location, zoom: max(engine.mapZoom, 7));
+                            } else {
+                              engine.centerMap();
+                            }
+                          }),
                           const SizedBox(height: 6),
-                          _mapCtrlBtn(Icons.public_rounded,
-                              () => engine.setMapMode(MapMode.global)),
+                          _mapCtrlBtn(Icons.public_rounded, engine.centerMap),
+                          const SizedBox(height: 6),
+                          _mapCtrlBtn(
+                            Icons.track_changes_rounded,
+                            () {
+                              final id = engine.selectedHeroId;
+                              if (id != null) engine.toggleFollow(id);
+                            },
+                            active: engine.mapMode == MapMode.follow,
+                          ),
                         ],
                       ),
                     ),
+                    Positioned(left: 10, top: 10, child: _mapLegend(engine)),
                     Positioned(
                       left: 10,
                       bottom: 10,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.bg.withOpacity(0.7),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          engine.mapMode == MapMode.global
-                              ? 'GLOBAL MAP'
-                              : 'REGIONAL MAP',
-                          style: labelStyle(
-                              color: AppColors.textSecondary,
-                              size: 9,
-                              spacing: 1),
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(color: AppColors.bg.withOpacity(0.7), borderRadius: BorderRadius.circular(6)),
+                        child: Text('${engine.mapMode.label} MAP', style: labelStyle(color: AppColors.textSecondary, size: 9, spacing: 1)),
                       ),
                     ),
+                    if (searching)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        top: 8,
+                        child: (heroResults.isNotEmpty || eventResults.isNotEmpty)
+                            ? _searchOverlay(heroResults, eventResults)
+                            : HudPanel(
+                                padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                                child: Text('NO RESULTS', style: labelStyle(color: AppColors.textFaint, size: 10.5, spacing: 1)),
+                              ),
+                      ),
                   ],
                 ),
               ),
             ),
           ),
           const SizedBox(height: 10),
-          Expanded(
-            flex: 4,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                          child: _counterTile(
-                              'CONFIRMED',
-                              '${engine.confirmedSightingCount}',
-                              AppColors.success)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _counterTile(
-                              'ACTIVE EVENTS',
-                              '${engine.activeEventCount}',
-                              AppColors.tacticalBlue)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _counterTile('ANOMALIES',
-                              '${engine.anomalyCount}', AppColors.gold)),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: SectionLabel('ACTIVE SIGNALS'),
-                  ),
-                  const SizedBox(height: 10),
-                  HudPanel(
-                    padding:
-                        const EdgeInsets.symmetric(vertical: 6, horizontal: 14),
-                    child: Column(
-                      children: [
-                        if (engine.sortedActiveSignals.isEmpty)
-                          const EmptyState(
-                            title: 'NO ACTIVE SIGNALS',
-                            subtitle:
-                                'THE NETWORK IS QUIET.\nTRY CHANGING YOUR FILTERS.',
-                          )
-                        else
-                          for (final h in engine.sortedActiveSignals.take(6))
-                            _signalRow(context, engine, h),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          _signalTray(engine),
         ],
       ),
     );
   }
 
-  void _handleMapTap(Offset local) {
-    final box = _mapAreaKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final size = box.size;
-    final engine = widget.engine;
-
-    // Convert screen-space tap into normalized map coordinates, inverse of
-    // WorldMapPainter._project.
-    double nx = local.dx / size.width;
-    double ny = local.dy / size.height;
-    if (engine.mapMode == MapMode.regional) {
-      nx = engine.regionFocus.x + (local.dx / size.width - 0.5) / engine.zoom;
-      ny = engine.regionFocus.y + (local.dy / size.height - 0.5) / engine.zoom;
-    }
-
-    const hitRadiusNorm = 0.045;
-    HeroProfile? bestHero;
-    double bestHeroDist = double.infinity;
-    for (final h in engine.visibleHeroMarkers) {
-      final d = sqrt(pow(h.x - nx, 2) + pow(h.y - ny, 2));
-      if (d < hitRadiusNorm && d < bestHeroDist) {
-        bestHeroDist = d;
-        bestHero = h;
-      }
-    }
-
-    FinderEvent? bestEvent;
-    double bestEventDist = double.infinity;
-    for (final e in engine.visibleEventMarkers) {
-      final d = sqrt(pow(e.x - nx, 2) + pow(e.y - ny, 2));
-      if (d < hitRadiusNorm && d < bestEventDist) {
-        bestEventDist = d;
-        bestEvent = e;
-      }
-    }
-
-    if (bestHero != null &&
-        (bestEvent == null || bestHeroDist <= bestEventDist)) {
-      engine.selectHero(bestHero.id);
-      _openMarkerSheet(hero: bestHero);
-    } else if (bestEvent != null) {
-      engine.selectEvent(bestEvent.id);
-      _openMarkerSheet(event: bestEvent);
-    }
+  Widget _searchOverlay(List<HeroProfile> heroResults, List<FinderEvent> eventResults) {
+    final count = heroResults.length + eventResults.length;
+    return HudPanel(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('$count RESULTS', style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 1)),
+          const SizedBox(height: 6),
+          for (final h in heroResults)
+            InkWell(
+              onTap: () => _selectAndFocus(hero: h),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(
+                  children: [
+                    HeroEmblem(hero: h, size: 26),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(h.name.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 11, spacing: 0.6)),
+                          Text(h.region, style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.4, weight: FontWeight.w400)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          for (final e in eventResults)
+            InkWell(
+              onTap: () => _selectAndFocus(event: e),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(
+                  children: [
+                    Icon(Icons.bolt_rounded, size: 20, color: e.type == EventType.anomaly ? MarkerKind.anomaly.color : MarkerKind.event.color),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(e.title.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 11, spacing: 0.6)),
+                          Text(e.location, style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.4, weight: FontWeight.w400)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
-  Widget _mapCtrlBtn(IconData icon, VoidCallback onTap) {
+  Widget _mapLegend(AvengersFinderEngine engine) {
+    Widget item(MarkerKind k, String shape) {
+      final on = engine.activeFilters.contains(k);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 3),
+        child: Opacity(
+          opacity: on ? 1 : 0.3,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(shape, style: TextStyle(color: k.color, fontSize: 10)),
+              const SizedBox(width: 5),
+              Text(k.label, style: labelStyle(color: AppColors.textSecondary, size: 8, spacing: 0.6)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(color: AppColors.bg.withOpacity(0.78), borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.panelBorder)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          item(MarkerKind.hero, '●'),
+          item(MarkerKind.confirmed, '●'),
+          item(MarkerKind.event, '◆'),
+          item(MarkerKind.anomaly, '◆'),
+        ],
+      ),
+    );
+  }
+
+  Widget _mapCtrlBtn(IconData icon, VoidCallback onTap, {bool active = false}) {
     return InkWell(
       onTap: onTap,
       child: Container(
         width: 32,
         height: 32,
         decoration: BoxDecoration(
-          color: AppColors.bg.withOpacity(0.75),
+          color: active ? AppColors.crimson.withOpacity(0.25) : AppColors.bg.withOpacity(0.75),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.panelBorder),
+          border: Border.all(color: active ? AppColors.crimson : AppColors.panelBorder),
         ),
-        child: Icon(icon, size: 15, color: AppColors.textSecondary),
+        child: Icon(icon, size: 15, color: active ? AppColors.crimson : AppColors.textSecondary),
       ),
     );
   }
 
-  Widget _counterTile(String label, String value, Color color) {
-    return HudPanel(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-      child: Column(
-        children: [
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(label,
-              textAlign: TextAlign.center,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 8.5, spacing: 0.6)),
-        ],
+  Widget _signalTray(AvengersFinderEngine engine) {
+    return Container(
+      constraints: BoxConstraints(maxHeight: _traySection ? 260 : 64),
+      decoration: const BoxDecoration(
+        color: AppColors.bgAlt,
+        border: Border(top: BorderSide(color: AppColors.divider)),
       ),
-    );
-  }
-
-  Widget _signalRow(
-      BuildContext context, AvengersFinderEngine engine, HeroProfile h) {
-    return InkWell(
-      onTap: () {
-        engine.selectHero(h.id);
-        _openMarkerSheet(hero: h);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Row(
+      child: SingleChildScrollView(
+        physics: _traySection ? const AlwaysScrollableScrollPhysics() : const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            HeroEmblem(hero: h, size: 30),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(h.name.toUpperCase(),
-                  style: labelStyle(
-                      color: AppColors.textPrimary, size: 11.5, spacing: 0.8)),
-            ),
-            SizedBox(
-              width: 90,
-              child: LinearProgressIndicator(
-                value: h.signal / 100,
-                backgroundColor: AppColors.panelBorder,
-                color: h.accent,
-                minHeight: 4,
-                borderRadius: BorderRadius.circular(3),
+            InkWell(
+              onTap: () => setState(() => _traySection = !_traySection),
+              child: Row(
+                children: [
+                  const SectionLabel('ACTIVE SIGNALS'),
+                  const Spacer(),
+                  Icon(_traySection ? Icons.expand_more_rounded : Icons.expand_less_rounded, color: AppColors.textFaint, size: 18),
+                ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(height: 8),
             SizedBox(
-              width: 34,
-              child: Text('${h.signal.round()}%',
-                  textAlign: TextAlign.right,
-                  style: labelStyle(
-                      color: AppColors.textSecondary,
-                      size: 10.5,
-                      spacing: 0.4)),
+              height: 74,
+              child: engine.sortedActiveSignals.isEmpty
+                  ? const EmptyState(title: 'NO ACTIVE SIGNALS', subtitle: 'THE NETWORK IS QUIET.')
+                  : ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: engine.sortedActiveSignals.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 10),
+                      itemBuilder: (context, i) {
+                        final h = engine.sortedActiveSignals[i];
+                        return InkWell(
+                          onTap: () => _selectAndFocus(hero: h),
+                          child: Container(
+                            width: 84,
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: AppColors.panel,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: h.id == engine.selectedHeroId ? h.accent : AppColors.panelBorder),
+                            ),
+                            child: Column(
+                              children: [
+                                HeroEmblem(hero: h, size: 30, showStatusDot: true),
+                                const SizedBox(height: 6),
+                                Text(h.name.toUpperCase(),
+                                    maxLines: 1, overflow: TextOverflow.ellipsis, style: labelStyle(color: AppColors.textPrimary, size: 8.5, spacing: 0.3)),
+                                Text('${h.signal.round()}%', style: TextStyle(color: h.accent, fontSize: 10, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
             ),
+            if (_traySection) ...[
+              const SizedBox(height: 16),
+              const SectionLabel('NEARBY SIGNALS'),
+              const SizedBox(height: 4),
+              Text('FROM ${engine.referenceCityName.toUpperCase()} (SIMULATED REFERENCE)',
+                  style: labelStyle(color: AppColors.textFaint, size: 8, spacing: 0.4, weight: FontWeight.w400)),
+              const SizedBox(height: 8),
+              for (final n in engine.nearbyHeroes.take(5))
+                InkWell(
+                  onTap: () => _selectAndFocus(hero: n.hero),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        HeroEmblem(hero: n.hero, size: 26),
+                        const SizedBox(width: 10),
+                        Expanded(child: Text(n.hero.name.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 11, spacing: 0.5))),
+                        Text(formatDistance(n.km), style: labelStyle(color: AppColors.textSecondary, size: 10, spacing: 0.4)),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -2574,67 +3117,73 @@ class _FinderScreenState extends State<FinderScreen>
 }
 
 // =====================================================================
-// MARKER DETAIL SHEET
+// MARKER DETAIL SHEET — premium profile card
 // =====================================================================
 
 class MarkerDetailSheet extends StatelessWidget {
   final AvengersFinderEngine engine;
   final HeroProfile? hero;
   final FinderEvent? event;
-  const MarkerDetailSheet(
-      {super.key, required this.engine, this.hero, this.event});
+  const MarkerDetailSheet({super.key, required this.engine, this.hero, this.event});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-      decoration: const BoxDecoration(
-        color: AppColors.panel,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border(top: BorderSide(color: AppColors.panelBorder)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                    color: AppColors.panelBorder,
-                    borderRadius: BorderRadius.circular(2)),
-              ),
+    return AnimatedBuilder(
+      animation: engine,
+      builder: (context, _) {
+        final liveHero = hero == null ? null : engine.heroes.where((h) => h.id == hero!.id).firstOrNull;
+        final liveEvent = event == null ? null : engine.events.where((e) => e.id == event!.id).firstOrNull;
+        return Container(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+          decoration: const BoxDecoration(
+            color: AppColors.panel,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            border: Border(top: BorderSide(color: AppColors.panelBorder)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(color: AppColors.panelBorder, borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                if (liveHero != null) _heroContent(context, liveHero),
+                if (liveEvent != null) _eventContent(context, liveEvent),
+                if (liveHero == null && liveEvent == null)
+                  const EmptyState(title: 'SIGNAL LOST', subtitle: 'THIS MARKER IS NO LONGER AVAILABLE.'),
+              ],
             ),
-            const SizedBox(height: 18),
-            if (hero != null) _heroContent(context, hero!),
-            if (event != null) _eventContent(context, event!),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
   Widget _heroContent(BuildContext context, HeroProfile h) {
+    final km = engine.distanceToReference(h.latitude, h.longitude);
+    final following = engine.isFollowing(h.id);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            HeroEmblem(hero: h, size: 46),
+            HeroEmblem(hero: h, size: 54, showStatusDot: true),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(h.name.toUpperCase(),
-                      style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 3),
+                      style: const TextStyle(color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
+                  Text(h.codename, style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 1)),
+                  const SizedBox(height: 5),
                   StatusPill(text: h.status.label, color: h.status.color),
                 ],
               ),
@@ -2644,21 +3193,17 @@ class MarkerDetailSheet extends StatelessWidget {
         const SizedBox(height: 16),
         Row(
           children: [
-            Expanded(
-                child: _statChip('SIGNAL', '${h.signal.round()}%', h.accent)),
+            Expanded(child: _statChip('SIGNAL', '${h.signal.round()}%', h.accent)),
             const SizedBox(width: 8),
-            Expanded(
-                child: _statChip('CONFIDENCE',
-                    '${(70 + h.signal / 4).round()}%', AppColors.tacticalBlue)),
+            Expanded(child: _statChip('LOCATION', h.region, AppColors.coolWhite)),
           ],
         ),
         const SizedBox(height: 8),
         Row(
           children: [
-            Expanded(child: _statChip('REGION', h.region, AppColors.coolWhite)),
+            Expanded(child: _statChip('DISTANCE', formatDistance(km), AppColors.tacticalBlue)),
             const SizedBox(width: 8),
-            Expanded(
-                child: _statChip('THREAT', h.threat.label, h.threat.color)),
+            Expanded(child: _statChip('ACTIVITY', h.activity, AppColors.gold)),
           ],
         ),
         const SizedBox(height: 20),
@@ -2666,62 +3211,60 @@ class MarkerDetailSheet extends StatelessWidget {
           children: [
             Expanded(
               child: TacticalButton(
-                label: 'VIEW HERO',
+                label: 'VIEW PROFILE',
                 icon: Icons.badge_outlined,
                 onPressed: () {
                   Navigator.pop(context);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) =>
-                            HeroDetailScreen(engine: engine, heroId: h.id)),
-                  );
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => HeroDetailScreen(engine: engine, heroId: h.id)));
                 },
               ),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: TacticalButton(
-                label: 'CENTER MAP',
-                primary: false,
-                icon: Icons.center_focus_strong_rounded,
-                onPressed: () {
-                  engine.focusRegion(GeoPoint(h.x, h.y));
-                  Navigator.pop(context);
-                },
+                label: following ? 'FOLLOWING' : 'FOLLOW',
+                primary: following,
+                accent: h.accent,
+                icon: following ? Icons.notifications_active_rounded : Icons.notifications_none_rounded,
+                onPressed: () => engine.toggleFollow(h.id),
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: TacticalButton(
+            label: 'CENTER MAP',
+            primary: false,
+            icon: Icons.center_focus_strong_rounded,
+            onPressed: () {
+              engine.focusOnLatLng(h.location, zoom: max(engine.mapZoom, 8));
+              Navigator.pop(context);
+            },
+          ),
         ),
       ],
     );
   }
 
   Widget _eventContent(BuildContext context, FinderEvent e) {
-    final color = e.type == EventType.anomaly
-        ? MarkerKind.anomaly.color
-        : MarkerKind.event.color;
+    final color = e.type == EventType.anomaly ? MarkerKind.anomaly.color : MarkerKind.event.color;
+    final km = engine.distanceToReference(e.latitude, e.longitude);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         StatusPill(text: e.type.label, color: color),
         const SizedBox(height: 10),
-        Text(e.title,
-            style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.bold)),
+        Text(e.title, style: const TextStyle(color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        Text(e.location,
-            style: labelStyle(
-                color: AppColors.textSecondary, size: 11, spacing: 0.6)),
+        Text(e.location, style: labelStyle(color: AppColors.textSecondary, size: 11, spacing: 0.6)),
         const SizedBox(height: 16),
         Row(
           children: [
-            Expanded(
-                child: _statChip('STATUS', e.status.label, e.status.color)),
+            Expanded(child: _statChip('STATUS', e.status.label, e.status.color)),
             const SizedBox(width: 8),
-            Expanded(
-                child: _statChip('TIME', clock(e.time), AppColors.coolWhite)),
+            Expanded(child: _statChip('DISTANCE', formatDistance(km), AppColors.tacticalBlue)),
           ],
         ),
         const SizedBox(height: 20),
@@ -2733,11 +3276,7 @@ class MarkerDetailSheet extends StatelessWidget {
                 icon: Icons.article_outlined,
                 onPressed: () {
                   Navigator.pop(context);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) =>
-                            EventDetailScreen(engine: engine, eventId: e.id)),
-                  );
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => EventDetailScreen(engine: engine, eventId: e.id)));
                 },
               ),
             ),
@@ -2748,7 +3287,7 @@ class MarkerDetailSheet extends StatelessWidget {
                 primary: false,
                 icon: Icons.center_focus_strong_rounded,
                 onPressed: () {
-                  engine.focusRegion(GeoPoint(e.x, e.y));
+                  engine.focusOnLatLng(e.point, zoom: max(engine.mapZoom, 8));
                   Navigator.pop(context);
                 },
               ),
@@ -2770,13 +3309,9 @@ class MarkerDetailSheet extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textFaint, size: 8.5, spacing: 0.8)),
+          Text(label, style: labelStyle(color: AppColors.textFaint, size: 8.5, spacing: 0.8)),
           const SizedBox(height: 3),
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 13, fontWeight: FontWeight.w700)),
+          Text(value, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -2796,12 +3331,11 @@ class FilterSheet extends StatelessWidget {
     return AnimatedBuilder(
       animation: engine,
       builder: (context, _) {
+        final activeCount = engine.activeFilters.length + (engine.heroNameFilters.isNotEmpty ? 1 : 0);
         return Container(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-          decoration: const BoxDecoration(
-            color: AppColors.panel,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.82),
+          decoration: const BoxDecoration(color: AppColors.panel, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
           child: SafeArea(
             top: false,
             child: Column(
@@ -2812,57 +3346,64 @@ class FilterSheet extends StatelessWidget {
                   child: Container(
                     width: 40,
                     height: 4,
-                    decoration: BoxDecoration(
-                        color: AppColors.panelBorder,
-                        borderRadius: BorderRadius.circular(2)),
+                    decoration: BoxDecoration(color: AppColors.panelBorder, borderRadius: BorderRadius.circular(2)),
                   ),
                 ),
                 const SizedBox(height: 18),
-                const SectionLabel('MAP FILTERS'),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                Row(
                   children: [
-                    _chip(
-                        context,
-                        'ALL',
-                        null,
-                        engine.activeFilters.length ==
-                            MarkerKind.values.length),
-                    for (final k in MarkerKind.values)
-                      _chip(context, k.label, k,
-                          engine.activeFilters.contains(k)),
+                    const SectionLabel('MAP FILTERS'),
+                    const Spacer(),
+                    Text('$activeCount ACTIVE', style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.6)),
                   ],
                 ),
-                const SizedBox(height: 22),
-                const SectionLabel('HERO FILTER'),
-                const SizedBox(height: 6),
-                Text('SELECT SPECIFIC HEROES (LEAVE EMPTY FOR ALL)',
-                    style: labelStyle(
-                        color: AppColors.textFaint, size: 9, spacing: 0.6)),
-                const SizedBox(height: 12),
-                SizedBox(
-                  height: 180,
-                  child: ListView.builder(
-                    itemCount: engine.heroes.length,
-                    itemBuilder: (context, i) {
-                      final h = engine.heroes[i];
-                      final selected = engine.heroNameFilters.contains(h.id);
-                      return CheckboxListTile(
-                        value: selected,
-                        onChanged: (_) => engine.toggleHeroFilter(h.id),
-                        activeColor: AppColors.crimson,
-                        checkColor: Colors.white,
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text(h.name.toUpperCase(),
-                            style: labelStyle(
-                                color: AppColors.textPrimary,
-                                size: 11.5,
-                                spacing: 0.6)),
-                      );
-                    },
+                const SizedBox(height: 14),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _chip(context, 'ALL', null, engine.activeFilters.length == MarkerKind.values.length),
+                          for (final k in MarkerKind.values) _chip(context, k.label, k, engine.activeFilters.contains(k)),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(child: _toggleChip('ACTIVE ONLY', engine.filterActiveOnly, engine.setFilterActiveOnly)),
+                          const SizedBox(width: 8),
+                          Expanded(child: _toggleChip('FOLLOWED ONLY', engine.filterFollowedOnly, engine.setFilterFollowedOnly)),
+                        ],
+                      ),
+                      const SizedBox(height: 22),
+                      const SectionLabel('HERO FILTER'),
+                      const SizedBox(height: 6),
+                      Text('SELECT SPECIFIC HEROES (LEAVE EMPTY FOR ALL)', style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.6)),
+                      const SizedBox(height: 12),
+                      for (final h in engine.heroes)
+                        InkWell(
+                          onTap: () => engine.toggleHeroFilter(h.id),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 7),
+                            child: Row(
+                              children: [
+                                HeroEmblem(hero: h, size: 28),
+                                const SizedBox(width: 10),
+                                Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: h.accent)),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text(h.name.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 11.5, spacing: 0.6))),
+                                Icon(
+                                  engine.heroNameFilters.contains(h.id) ? Icons.check_circle_rounded : Icons.circle_outlined,
+                                  color: engine.heroNameFilters.contains(h.id) ? h.accent : AppColors.textFaint,
+                                  size: 18,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -2870,18 +3411,18 @@ class FilterSheet extends StatelessWidget {
                   children: [
                     Expanded(
                       child: TacticalButton(
-                        label: 'CLEAR HERO FILTERS',
+                        label: 'CLEAR ALL',
                         primary: false,
-                        onPressed: engine.clearHeroFilters,
+                        onPressed: () {
+                          engine.clearHeroFilters();
+                          engine.setAllFilters();
+                          engine.setFilterActiveOnly(false);
+                          engine.setFilterFollowedOnly(false);
+                        },
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Expanded(
-                      child: TacticalButton(
-                        label: 'DONE',
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ),
+                    Expanded(child: TacticalButton(label: 'APPLY', onPressed: () => Navigator.pop(context))),
                   ],
                 ),
               ],
@@ -2892,8 +3433,7 @@ class FilterSheet extends StatelessWidget {
     );
   }
 
-  Widget _chip(
-      BuildContext context, String label, MarkerKind? kind, bool selected) {
+  Widget _chip(BuildContext context, String label, MarkerKind? kind, bool selected) {
     final color = kind?.color ?? AppColors.coolWhite;
     return InkWell(
       onTap: () {
@@ -2909,14 +3449,26 @@ class FilterSheet extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected ? color.withOpacity(0.16) : AppColors.panelAlt,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-              color: selected ? color.withOpacity(0.7) : AppColors.panelBorder),
+          border: Border.all(color: selected ? color.withOpacity(0.7) : AppColors.panelBorder),
         ),
-        child: Text(label,
-            style: labelStyle(
-                color: selected ? color : AppColors.textSecondary,
-                size: 10.5,
-                spacing: 0.8)),
+        child: Text(label, style: labelStyle(color: selected ? color : AppColors.textSecondary, size: 10.5, spacing: 0.8)),
+      ),
+    );
+  }
+
+  Widget _toggleChip(String label, bool selected, ValueChanged<bool> onChanged) {
+    return InkWell(
+      onTap: () => onChanged(!selected),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? AppColors.crimson.withOpacity(0.16) : AppColors.panelAlt,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? AppColors.crimson.withOpacity(0.7) : AppColors.panelBorder),
+        ),
+        child: Text(label, style: labelStyle(color: selected ? AppColors.crimson : AppColors.textSecondary, size: 10, spacing: 0.8)),
       ),
     );
   }
@@ -2940,11 +3492,6 @@ class _HeroesScreenState extends State<HeroesScreen> {
   @override
   Widget build(BuildContext context) {
     final engine = widget.engine;
-    final list = engine.heroes.where((h) {
-      if (_query.isEmpty) return true;
-      return h.name.toLowerCase().contains(_query.toLowerCase()) ||
-          h.region.toLowerCase().contains(_query.toLowerCase());
-    }).toList();
 
     return SafeArea(
       child: Column(
@@ -2954,33 +3501,20 @@ class _HeroesScreenState extends State<HeroesScreen> {
             child: Container(
               height: 40,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: AppColors.panel,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.panelBorder),
-              ),
+              decoration: BoxDecoration(color: AppColors.panel, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.panelBorder)),
               child: Row(
                 children: [
-                  const Icon(Icons.search,
-                      color: AppColors.textFaint, size: 17),
+                  const Icon(Icons.search, color: AppColors.textFaint, size: 17),
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       onChanged: (v) => setState(() => _query = v),
-                      style: labelStyle(
-                          color: AppColors.textPrimary,
-                          size: 12,
-                          spacing: 0.4,
-                          weight: FontWeight.w400),
+                      style: labelStyle(color: AppColors.textPrimary, size: 12, spacing: 0.4, weight: FontWeight.w400),
                       decoration: InputDecoration(
                         isDense: true,
                         border: InputBorder.none,
                         hintText: 'SEARCH HEROES...',
-                        hintStyle: labelStyle(
-                            color: AppColors.textFaint,
-                            size: 10.5,
-                            spacing: 0.4,
-                            weight: FontWeight.w400),
+                        hintStyle: labelStyle(color: AppColors.textFaint, size: 10.5, spacing: 0.4, weight: FontWeight.w400),
                       ),
                     ),
                   ),
@@ -2988,71 +3522,102 @@ class _HeroesScreenState extends State<HeroesScreen> {
               ),
             ),
           ),
-          Expanded(
-            child: list.isEmpty
-                ? const EmptyState(
-                    title: 'NO HEROES FOUND',
-                    subtitle: 'TRY A DIFFERENT SEARCH TERM.')
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                    itemCount: list.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (context, i) {
-                      final h = list[i];
-                      return InkWell(
-                        onTap: () {
-                          engine.selectHero(h.id);
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => HeroDetailScreen(
-                                    engine: engine, heroId: h.id)),
-                          );
-                        },
-                        child: HudPanel(
-                          child: Row(
-                            children: [
-                              HeroEmblem(hero: h),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(h.name.toUpperCase(),
-                                        style: labelStyle(
-                                            color: AppColors.textPrimary,
-                                            size: 12.5,
-                                            spacing: 0.8)),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                        '${h.region} · ${timeAgo(h.lastSighting)}',
-                                        style: labelStyle(
-                                            color: AppColors.textFaint,
-                                            size: 9.5,
-                                            spacing: 0.4,
-                                            weight: FontWeight.w400)),
-                                  ],
-                                ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: SizedBox(
+              height: 30,
+              child: AnimatedBuilder(
+                animation: engine,
+                builder: (context, _) {
+                  return ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final s in HeroSortMode.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: InkWell(
+                            onTap: () => engine.setHeroSort(s),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: engine.heroSort == s ? AppColors.crimson.withOpacity(0.16) : AppColors.panelAlt,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: engine.heroSort == s ? AppColors.crimson.withOpacity(0.7) : AppColors.panelBorder),
                               ),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  StatusPill(
-                                      text: h.status.label,
-                                      color: h.status.color),
-                                  const SizedBox(height: 6),
-                                  Text('${h.signal.round()}%',
-                                      style: TextStyle(
-                                          color: h.accent,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.bold)),
-                                ],
-                              ),
-                            ],
+                              child: Text(s.label, style: labelStyle(color: engine.heroSort == s ? AppColors.crimson : AppColors.textSecondary, size: 9.5, spacing: 0.8)),
+                            ),
                           ),
                         ),
-                      );
-                    },
-                  ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          Expanded(
+            child: AnimatedBuilder(
+              animation: engine,
+              builder: (context, _) {
+                final list = engine.sortedHeroList.where((h) {
+                  if (_query.isEmpty) return true;
+                  return h.name.toLowerCase().contains(_query.toLowerCase()) || h.region.toLowerCase().contains(_query.toLowerCase());
+                }).toList();
+
+                if (list.isEmpty) {
+                  return const EmptyState(title: 'NO HEROES FOUND', subtitle: 'TRY A DIFFERENT SEARCH TERM.');
+                }
+
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  itemCount: list.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (context, i) {
+                    final h = list[i];
+                    final following = engine.isFollowing(h.id);
+                    return InkWell(
+                      onTap: () {
+                        engine.selectHero(h.id);
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => HeroDetailScreen(engine: engine, heroId: h.id)));
+                      },
+                      child: HudPanel(
+                        child: Row(
+                          children: [
+                            HeroEmblem(hero: h, size: 52, showStatusDot: true),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(h.name.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 12.5, spacing: 0.8)),
+                                  const SizedBox(height: 3),
+                                  Text(h.codename, style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.8)),
+                                  const SizedBox(height: 4),
+                                  Text('${h.region} · ${timeAgo(h.lastSighting)}',
+                                      style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 0.4, weight: FontWeight.w400)),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                StatusPill(text: h.status.label, color: h.status.color),
+                                const SizedBox(height: 6),
+                                Text('${h.signal.round()}%', style: TextStyle(color: h.accent, fontSize: 13, fontWeight: FontWeight.bold)),
+                                if (following) ...[
+                                  const SizedBox(height: 4),
+                                  Icon(Icons.notifications_active_rounded, size: 13, color: h.accent),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -3067,8 +3632,7 @@ class _HeroesScreenState extends State<HeroesScreen> {
 class HeroDetailScreen extends StatelessWidget {
   final AvengersFinderEngine engine;
   final String heroId;
-  const HeroDetailScreen(
-      {super.key, required this.engine, required this.heroId});
+  const HeroDetailScreen({super.key, required this.engine, required this.heroId});
 
   @override
   Widget build(BuildContext context) {
@@ -3080,21 +3644,18 @@ class HeroDetailScreen extends StatelessWidget {
           return Scaffold(
             backgroundColor: AppColors.bg,
             appBar: AppBar(backgroundColor: AppColors.bg),
-            body: const EmptyState(
-                title: 'SIGNAL DATA UNAVAILABLE',
-                subtitle: 'RECALIBRATING NETWORK...'),
+            body: const EmptyState(title: 'SIGNAL DATA UNAVAILABLE', subtitle: 'RECALIBRATING NETWORK...'),
           );
         }
-        final recentSightings =
-            engine.sightings.where((s) => s.heroId == h.id).take(8).toList();
+        final recentSightings = engine.sightings.where((s) => s.heroId == h.id).take(8).toList();
+        final km = engine.distanceToReference(h.latitude, h.longitude);
+        final following = engine.isFollowing(h.id);
         return Scaffold(
           backgroundColor: AppColors.bg,
           appBar: AppBar(
             backgroundColor: AppColors.bg,
             elevation: 0,
-            title: Text(h.name.toUpperCase(),
-                style: labelStyle(
-                    color: AppColors.textPrimary, size: 13, spacing: 1.5)),
+            title: Text(h.name.toUpperCase(), style: labelStyle(color: AppColors.textPrimary, size: 13, spacing: 1.5)),
           ),
           body: SafeArea(
             child: ListView(
@@ -3102,28 +3663,18 @@ class HeroDetailScreen extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    HeroEmblem(hero: h, size: 62),
+                    HeroEmblem(hero: h, size: 72, showStatusDot: true),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(h.codename,
-                              style: labelStyle(
-                                  color: AppColors.textFaint,
-                                  size: 10,
-                                  spacing: 1.4)),
+                          Text(h.codename, style: labelStyle(color: AppColors.textFaint, size: 10, spacing: 1.4)),
                           const SizedBox(height: 4),
                           Text(h.name.toUpperCase(),
-                              style: const TextStyle(
-                                  color: AppColors.textPrimary,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold)),
+                              style: const TextStyle(color: AppColors.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8),
-                          Row(children: [
-                            StatusPill(
-                                text: 'ACTIVE SIGNAL', color: AppColors.success)
-                          ]),
+                          Row(children: [StatusPill(text: h.status.label, color: h.status.color)]),
                         ],
                       ),
                     ),
@@ -3139,7 +3690,9 @@ class HeroDetailScreen extends StatelessWidget {
                       _divider(),
                       _row('SIGNAL', '${h.signal.round()}%', h.accent),
                       _divider(),
-                      _row('REGION', h.region, AppColors.coolWhite),
+                      _row('LOCATION', h.region, AppColors.coolWhite),
+                      _divider(),
+                      _row('DISTANCE', formatDistance(km), AppColors.tacticalBlue),
                       _divider(),
                       _row('THREAT', h.threat.label, h.threat.color),
                     ],
@@ -3151,11 +3704,9 @@ class HeroDetailScreen extends StatelessWidget {
                 HudPanel(
                   child: Column(
                     children: [
-                      _row('LAST SIGHTING', timeAgo(h.lastSighting),
-                          AppColors.textPrimary),
+                      _row('LAST SIGHTING', timeAgo(h.lastSighting), AppColors.textPrimary),
                       _divider(),
-                      _row('CURRENT MOVEMENT', 'TRACKING',
-                          AppColors.tacticalBlue),
+                      _row('CURRENT MOVEMENT', 'TRACKING', AppColors.tacticalBlue),
                       _divider(),
                       _row('ACTIVITY INDEX', h.activity, AppColors.textPrimary),
                       _divider(),
@@ -3167,36 +3718,22 @@ class HeroDetailScreen extends StatelessWidget {
                 const SectionLabel('RECENT SIGHTINGS'),
                 const SizedBox(height: 10),
                 HudPanel(
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 6, horizontal: 14),
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 14),
                   child: recentSightings.isEmpty
-                      ? const EmptyState(
-                          title: 'NO RECENT SIGHTINGS',
-                          subtitle: 'NO ACTIVITY LOGGED YET FOR THIS HERO.')
+                      ? const EmptyState(title: 'NO RECENT SIGHTINGS', subtitle: 'NO ACTIVITY LOGGED YET FOR THIS HERO.')
                       : Column(
                           children: [
                             for (final s in recentSightings)
                               Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
+                                padding: const EdgeInsets.symmetric(vertical: 8),
                                 child: Row(
                                   children: [
-                                    StatusPill(
-                                        text: s.status.label,
-                                        color: s.status.color),
+                                    StatusPill(text: s.status.label, color: s.status.color),
                                     const SizedBox(width: 10),
                                     Expanded(
-                                      child: Text(s.location,
-                                          style: labelStyle(
-                                              color: AppColors.textPrimary,
-                                              size: 11,
-                                              spacing: 0.5)),
+                                      child: Text(s.location, style: labelStyle(color: AppColors.textPrimary, size: 11, spacing: 0.5)),
                                     ),
-                                    Text(clock(s.time),
-                                        style: labelStyle(
-                                            color: AppColors.textFaint,
-                                            size: 10,
-                                            spacing: 0.4)),
+                                    Text(clock(s.time), style: labelStyle(color: AppColors.textFaint, size: 10, spacing: 0.4)),
                                   ],
                                 ),
                               ),
@@ -3211,7 +3748,7 @@ class HeroDetailScreen extends StatelessWidget {
                         label: 'VIEW ON MAP',
                         icon: Icons.map_outlined,
                         onPressed: () {
-                          engine.focusRegion(GeoPoint(h.x, h.y));
+                          engine.focusOnLatLng(h.location, zoom: 8);
                           Navigator.pop(context);
                         },
                       ),
@@ -3223,22 +3760,11 @@ class HeroDetailScreen extends StatelessWidget {
                   children: [
                     Expanded(
                       child: TacticalButton(
-                        label: 'FOLLOW SIGNAL',
-                        primary: false,
-                        icon: Icons.notifications_active_outlined,
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: AppColors.panel,
-                              content: Text(
-                                  'NOW FOLLOWING ${h.name.toUpperCase()}',
-                                  style: labelStyle(
-                                      color: AppColors.textPrimary,
-                                      size: 11,
-                                      spacing: 0.6)),
-                            ),
-                          );
-                        },
+                        label: following ? 'FOLLOWING SIGNAL' : 'FOLLOW SIGNAL',
+                        primary: following,
+                        accent: h.accent,
+                        icon: following ? Icons.notifications_active_rounded : Icons.notifications_active_outlined,
+                        onPressed: () => engine.toggleFollow(h.id),
                       ),
                     ),
                   ],
@@ -3251,10 +3777,7 @@ class HeroDetailScreen extends StatelessWidget {
     );
   }
 
-  Widget _divider() => Container(
-      height: 1,
-      color: AppColors.divider,
-      margin: const EdgeInsets.symmetric(vertical: 2));
+  Widget _divider() => Container(height: 1, color: AppColors.divider, margin: const EdgeInsets.symmetric(vertical: 2));
 
   Widget _row(String label, String value, Color color) {
     return Padding(
@@ -3262,12 +3785,8 @@ class HeroDetailScreen extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 10.5, spacing: 1)),
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 12.5, fontWeight: FontWeight.w700)),
+          Text(label, style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 1)),
+          Text(value, style: TextStyle(color: color, fontSize: 12.5, fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -3287,69 +3806,48 @@ class ActivityScreen extends StatelessWidget {
     final list = engine.sightings.take(60).toList();
     return SafeArea(
       child: list.isEmpty
-          ? const EmptyState(
-              title: 'NO ACTIVITY YET',
-              subtitle: 'THE FEED WILL POPULATE AS SIGNALS ARE DETECTED.')
+          ? const EmptyState(title: 'NO ACTIVITY YET', subtitle: 'THE FEED WILL POPULATE AS SIGNALS ARE DETECTED.')
           : ListView.separated(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
               itemCount: list.length,
               separatorBuilder: (_, __) => const SizedBox(height: 10),
               itemBuilder: (context, i) {
                 final s = list[i];
+                final h = engine.heroes.where((h) => h.id == s.heroId).firstOrNull;
                 return InkWell(
                   onTap: () {
-                    final h = engine.heroes
-                        .where((h) => h.id == s.heroId)
-                        .firstOrNull;
                     if (h != null) {
                       engine.selectHero(h.id);
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                            builder: (_) =>
-                                HeroDetailScreen(engine: engine, heroId: h.id)),
-                      );
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => HeroDetailScreen(engine: engine, heroId: h.id)));
                     }
                   },
                   child: HudPanel(
-                    padding: const EdgeInsets.symmetric(
-                        vertical: 12, horizontal: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
                     child: Row(
                       children: [
-                        SizedBox(
-                          width: 42,
-                          child: Text(clock(s.time),
-                              style: labelStyle(
-                                  color: AppColors.textFaint,
-                                  size: 10,
-                                  spacing: 0.4)),
-                        ),
-                        const SizedBox(width: 10),
-                        StatusPill(text: s.status.label, color: s.status.color),
-                        const SizedBox(width: 10),
+                        if (h != null) ...[HeroEmblem(hero: h, size: 34), const SizedBox(width: 10)],
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                  '${s.heroName} signal detected'.toUpperCase(),
-                                  style: labelStyle(
-                                      color: AppColors.textPrimary,
-                                      size: 11,
-                                      spacing: 0.4),
+                              Row(
+                                children: [
+                                  StatusPill(text: s.status.label, color: s.status.color),
+                                  const SizedBox(width: 8),
+                                  Text(clock(s.time), style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 0.4)),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text('${s.heroName} signal detected'.toUpperCase(),
+                                  style: labelStyle(color: AppColors.textPrimary, size: 11, spacing: 0.4),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis),
                               const SizedBox(height: 2),
-                              Text(s.location,
-                                  style: labelStyle(
-                                      color: AppColors.textFaint,
-                                      size: 9.5,
-                                      spacing: 0.4,
-                                      weight: FontWeight.w400)),
+                              Text(s.location, style: labelStyle(color: AppColors.textFaint, size: 9.5, spacing: 0.4, weight: FontWeight.w400)),
                             ],
                           ),
                         ),
-                        Icon(Icons.chevron_right_rounded,
-                            color: AppColors.textFaint, size: 18),
+                        const Icon(Icons.chevron_right_rounded, color: AppColors.textFaint, size: 18),
                       ],
                     ),
                   ),
@@ -3373,26 +3871,22 @@ class EventsScreen extends StatelessWidget {
     final list = engine.events;
     return SafeArea(
       child: list.isEmpty
-          ? const EmptyState(
-              title: 'NO EVENTS LOGGED',
-              subtitle: 'THE NETWORK HAS NOT DETECTED ANY EVENTS YET.')
+          ? const EmptyState(title: 'NO EVENTS LOGGED', subtitle: 'THE NETWORK HAS NOT DETECTED ANY EVENTS YET.')
           : ListView.separated(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
               itemCount: list.length,
               separatorBuilder: (_, __) => const SizedBox(height: 10),
               itemBuilder: (context, i) {
                 final e = list[i];
-                final color = e.type == EventType.anomaly
-                    ? MarkerKind.anomaly.color
-                    : MarkerKind.event.color;
+                final color = e.type == EventType.anomaly ? MarkerKind.anomaly.color : MarkerKind.event.color;
+                final relatedHeroObjs = e.relatedHeroes
+                    .map((n) => engine.heroes.where((h) => h.name == n).firstOrNull)
+                    .whereType<HeroProfile>()
+                    .toList();
                 return InkWell(
                   onTap: () {
                     engine.selectEvent(e.id);
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                          builder: (_) =>
-                              EventDetailScreen(engine: engine, eventId: e.id)),
-                    );
+                    Navigator.of(context).push(MaterialPageRoute(builder: (_) => EventDetailScreen(engine: engine, eventId: e.id)));
                   },
                   child: HudPanel(
                     child: Column(
@@ -3402,47 +3896,38 @@ class EventsScreen extends StatelessWidget {
                           children: [
                             StatusPill(text: e.type.label, color: color),
                             const Spacer(),
-                            StatusPill(
-                                text: e.status.label, color: e.status.color),
+                            StatusPill(text: e.status.label, color: e.status.color),
                           ],
                         ),
+                        if (relatedHeroObjs.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            height: 26,
+                            child: Stack(
+                              children: [
+                                for (var j = 0; j < relatedHeroObjs.length; j++)
+                                  Positioned(left: j * 18.0, child: HeroEmblem(hero: relatedHeroObjs[j], size: 26)),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 10),
-                        Text(e.title,
-                            style: const TextStyle(
-                                color: AppColors.textPrimary,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.bold)),
+                        Text(e.title, style: const TextStyle(color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.bold)),
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            const Icon(Icons.location_on_outlined,
-                                size: 13, color: AppColors.textFaint),
+                            const Icon(Icons.location_on_outlined, size: 13, color: AppColors.textFaint),
                             const SizedBox(width: 4),
-                            Text(e.location,
-                                style: labelStyle(
-                                    color: AppColors.textSecondary,
-                                    size: 10,
-                                    spacing: 0.4,
-                                    weight: FontWeight.w400)),
+                            Text(e.location, style: labelStyle(color: AppColors.textSecondary, size: 10, spacing: 0.4, weight: FontWeight.w400)),
                             const SizedBox(width: 12),
-                            const Icon(Icons.schedule,
-                                size: 13, color: AppColors.textFaint),
+                            const Icon(Icons.schedule, size: 13, color: AppColors.textFaint),
                             const SizedBox(width: 4),
-                            Text(clock(e.time),
-                                style: labelStyle(
-                                    color: AppColors.textSecondary,
-                                    size: 10,
-                                    spacing: 0.4,
-                                    weight: FontWeight.w400)),
+                            Text(clock(e.time), style: labelStyle(color: AppColors.textSecondary, size: 10, spacing: 0.4, weight: FontWeight.w400)),
                           ],
                         ),
                         if (e.relatedHeroes.isNotEmpty) ...[
                           const SizedBox(height: 8),
-                          Text(e.relatedHeroes.join(' · ').toUpperCase(),
-                              style: labelStyle(
-                                  color: AppColors.textFaint,
-                                  size: 9,
-                                  spacing: 0.4)),
+                          Text(e.relatedHeroes.join(' · ').toUpperCase(), style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.4)),
                         ],
                       ],
                     ),
@@ -3457,8 +3942,7 @@ class EventsScreen extends StatelessWidget {
 class EventDetailScreen extends StatelessWidget {
   final AvengersFinderEngine engine;
   final String eventId;
-  const EventDetailScreen(
-      {super.key, required this.engine, required this.eventId});
+  const EventDetailScreen({super.key, required this.engine, required this.eventId});
 
   @override
   Widget build(BuildContext context) {
@@ -3470,22 +3954,16 @@ class EventDetailScreen extends StatelessWidget {
           return Scaffold(
             backgroundColor: AppColors.bg,
             appBar: AppBar(backgroundColor: AppColors.bg),
-            body: const EmptyState(
-                title: 'EVENT DATA UNAVAILABLE',
-                subtitle: 'RECALIBRATING NETWORK...'),
+            body: const EmptyState(title: 'EVENT DATA UNAVAILABLE', subtitle: 'RECALIBRATING NETWORK...'),
           );
         }
-        final color = e.type == EventType.anomaly
-            ? MarkerKind.anomaly.color
-            : MarkerKind.event.color;
+        final color = e.type == EventType.anomaly ? MarkerKind.anomaly.color : MarkerKind.event.color;
         return Scaffold(
           backgroundColor: AppColors.bg,
           appBar: AppBar(
             backgroundColor: AppColors.bg,
             elevation: 0,
-            title: Text('EVENT DETAILS',
-                style: labelStyle(
-                    color: AppColors.textPrimary, size: 13, spacing: 1.5)),
+            title: Text('EVENT DETAILS', style: labelStyle(color: AppColors.textPrimary, size: 13, spacing: 1.5)),
           ),
           body: SafeArea(
             child: ListView(
@@ -3493,11 +3971,7 @@ class EventDetailScreen extends StatelessWidget {
               children: [
                 StatusPill(text: e.type.label, color: color),
                 const SizedBox(height: 12),
-                Text(e.title,
-                    style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 19,
-                        fontWeight: FontWeight.bold)),
+                Text(e.title, style: const TextStyle(color: AppColors.textPrimary, fontSize: 19, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 20),
                 HudPanel(
                   child: Column(
@@ -3514,39 +3988,27 @@ class EventDetailScreen extends StatelessWidget {
                 const SectionLabel('RELATED HEROES'),
                 const SizedBox(height: 10),
                 if (e.relatedHeroes.isEmpty)
-                  const HudPanel(
-                      child: Text('NO HEROES DIRECTLY LINKED TO THIS EVENT.',
-                          style: TextStyle(
-                              color: AppColors.textFaint, fontSize: 11)))
+                  const HudPanel(child: Text('NO HEROES DIRECTLY LINKED TO THIS EVENT.', style: TextStyle(color: AppColors.textFaint, fontSize: 11)))
                 else
                   HudPanel(
                     child: Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: e.relatedHeroes
-                          .map((n) => StatusPill(
-                              text: n.toUpperCase(),
-                              color: AppColors.tacticalBlue))
-                          .toList(),
+                      children: e.relatedHeroes.map((n) => StatusPill(text: n.toUpperCase(), color: AppColors.tacticalBlue)).toList(),
                     ),
                   ),
                 const SizedBox(height: 20),
                 const SectionLabel('INTELLIGENCE SUMMARY'),
                 const SizedBox(height: 10),
                 HudPanel(
-                  child: Text(e.summary,
-                      style: labelStyle(
-                          color: AppColors.textSecondary,
-                          size: 11.5,
-                          spacing: 0.4,
-                          weight: FontWeight.w400)),
+                  child: Text(e.summary, style: labelStyle(color: AppColors.textSecondary, size: 11.5, spacing: 0.4, weight: FontWeight.w400)),
                 ),
                 const SizedBox(height: 22),
                 TacticalButton(
                   label: 'VIEW ON MAP',
                   icon: Icons.map_outlined,
                   onPressed: () {
-                    engine.focusRegion(GeoPoint(e.x, e.y));
+                    engine.focusOnLatLng(e.point, zoom: 8);
                     Navigator.pop(context);
                   },
                 ),
@@ -3558,10 +4020,7 @@ class EventDetailScreen extends StatelessWidget {
     );
   }
 
-  Widget _divider() => Container(
-      height: 1,
-      color: AppColors.divider,
-      margin: const EdgeInsets.symmetric(vertical: 2));
+  Widget _divider() => Container(height: 1, color: AppColors.divider, margin: const EdgeInsets.symmetric(vertical: 2));
 
   Widget _row(String label, String value, Color color) {
     return Padding(
@@ -3569,12 +4028,8 @@ class EventDetailScreen extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 10.5, spacing: 1)),
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 12.5, fontWeight: FontWeight.w700)),
+          Text(label, style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 1)),
+          Text(value, style: TextStyle(color: color, fontSize: 12.5, fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -3599,60 +4054,50 @@ class MessagesScreen extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
             child: Row(
               children: [
-                SectionLabel('MESSAGE CENTER'),
+                const SectionLabel('MESSAGE CENTER'),
                 const Spacer(),
                 if (engine.unreadMessageCount > 0)
                   InkWell(
                     onTap: engine.markAllRead,
-                    child: Text('MARK ALL READ',
-                        style: labelStyle(
-                            color: AppColors.tacticalBlue,
-                            size: 9.5,
-                            spacing: 0.6)),
+                    child: Text('MARK ALL READ', style: labelStyle(color: AppColors.tacticalBlue, size: 9.5, spacing: 0.6)),
                   ),
               ],
             ),
           ),
           Expanded(
             child: list.isEmpty
-                ? const EmptyState(
-                    title: 'INBOX EMPTY',
-                    subtitle: 'NO INTELLIGENCE REPORTS RECEIVED YET.')
+                ? const EmptyState(title: 'INBOX EMPTY', subtitle: 'NO INTELLIGENCE REPORTS RECEIVED YET.')
                 : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                     itemCount: list.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (context, i) {
                       final m = list[i];
+                      final relatedHero = m.relatedHeroId == null
+                          ? null
+                          : engine.heroes.where((h) => h.id == m.relatedHeroId).firstOrNull;
                       return InkWell(
                         onTap: () {
                           engine.markMessageRead(m.id);
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => MessageDetailScreen(
-                                    engine: engine, messageId: m.id)),
-                          );
+                          Navigator.of(context).push(MaterialPageRoute(builder: (_) => MessageDetailScreen(engine: engine, messageId: m.id)));
                         },
                         child: HudPanel(
-                          borderColor: m.read
-                              ? AppColors.panelBorder
-                              : m.priority.color.withOpacity(0.5),
+                          borderColor: m.read ? AppColors.panelBorder : m.priority.color.withOpacity(0.5),
                           child: Row(
                             children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                margin: const EdgeInsets.only(right: 12),
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: m.read
-                                      ? Colors.transparent
-                                      : m.priority.color,
-                                  border: m.read
-                                      ? Border.all(color: AppColors.panelBorder)
-                                      : null,
+                              if (relatedHero != null)
+                                Padding(padding: const EdgeInsets.only(right: 10), child: HeroEmblem(hero: relatedHero, size: 30))
+                              else
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  margin: const EdgeInsets.only(right: 12),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: m.read ? Colors.transparent : m.priority.color,
+                                    border: m.read ? Border.all(color: AppColors.panelBorder) : null,
+                                  ),
                                 ),
-                              ),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3662,29 +4107,19 @@ class MessagesScreen extends StatelessWidget {
                                         Expanded(
                                           child: Text(m.title,
                                               style: labelStyle(
-                                                color: m.read
-                                                    ? AppColors.textSecondary
-                                                    : AppColors.textPrimary,
+                                                color: m.read ? AppColors.textSecondary : AppColors.textPrimary,
                                                 size: 11.5,
                                                 spacing: 1,
                                               )),
                                         ),
-                                        Text(timeAgo(m.time),
-                                            style: labelStyle(
-                                                color: AppColors.textFaint,
-                                                size: 9,
-                                                spacing: 0.3)),
+                                        Text(timeAgo(m.time), style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.3)),
                                       ],
                                     ),
                                     const SizedBox(height: 5),
                                     Text(m.body,
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: labelStyle(
-                                            color: AppColors.textFaint,
-                                            size: 10,
-                                            spacing: 0.3,
-                                            weight: FontWeight.w400)),
+                                        style: labelStyle(color: AppColors.textFaint, size: 10, spacing: 0.3, weight: FontWeight.w400)),
                                   ],
                                 ),
                               ),
@@ -3704,8 +4139,7 @@ class MessagesScreen extends StatelessWidget {
 class MessageDetailScreen extends StatelessWidget {
   final AvengersFinderEngine engine;
   final String messageId;
-  const MessageDetailScreen(
-      {super.key, required this.engine, required this.messageId});
+  const MessageDetailScreen({super.key, required this.engine, required this.messageId});
 
   @override
   Widget build(BuildContext context) {
@@ -3717,9 +4151,7 @@ class MessageDetailScreen extends StatelessWidget {
           return Scaffold(
             backgroundColor: AppColors.bg,
             appBar: AppBar(backgroundColor: AppColors.bg),
-            body: const EmptyState(
-                title: 'MESSAGE UNAVAILABLE',
-                subtitle: 'THIS MESSAGE MAY HAVE BEEN CLEARED.'),
+            body: const EmptyState(title: 'MESSAGE UNAVAILABLE', subtitle: 'THIS MESSAGE MAY HAVE BEEN CLEARED.'),
           );
         }
         return Scaffold(
@@ -3727,9 +4159,7 @@ class MessageDetailScreen extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: AppColors.bg,
             elevation: 0,
-            title: Text(m.title,
-                style: labelStyle(
-                    color: AppColors.textPrimary, size: 13, spacing: 1.5)),
+            title: Text(m.title, style: labelStyle(color: AppColors.textPrimary, size: 13, spacing: 1.5)),
           ),
           body: SafeArea(
             child: ListView(
@@ -3739,41 +4169,24 @@ class MessageDetailScreen extends StatelessWidget {
                   children: [
                     StatusPill(text: m.priority.label, color: m.priority.color),
                     const SizedBox(width: 10),
-                    Text(clock(m.time),
-                        style: labelStyle(
-                            color: AppColors.textFaint,
-                            size: 10,
-                            spacing: 0.6)),
+                    Text(clock(m.time), style: labelStyle(color: AppColors.textFaint, size: 10, spacing: 0.6)),
                   ],
                 ),
                 const SizedBox(height: 14),
-                Text('FROM: ${m.sender}',
-                    style: labelStyle(
-                        color: AppColors.textSecondary,
-                        size: 10.5,
-                        spacing: 1)),
+                Text('FROM: ${m.sender}', style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 1)),
                 const SizedBox(height: 18),
                 HudPanel(
-                  child: Text(m.body,
-                      style: labelStyle(
-                          color: AppColors.textPrimary,
-                          size: 12.5,
-                          spacing: 0.3,
-                          weight: FontWeight.w400)),
+                  child: Text(m.body, style: labelStyle(color: AppColors.textPrimary, size: 12.5, spacing: 0.3, weight: FontWeight.w400)),
                 ),
                 if (m.relatedLocation != null) ...[
                   const SizedBox(height: 16),
                   HudPanel(
                     child: Row(
                       children: [
-                        const Icon(Icons.location_on_outlined,
-                            color: AppColors.textFaint, size: 15),
+                        const Icon(Icons.location_on_outlined, color: AppColors.textFaint, size: 15),
                         const SizedBox(width: 8),
                         Text('RELATED LOCATION: ${m.relatedLocation}',
-                            style: labelStyle(
-                                color: AppColors.textSecondary,
-                                size: 10.5,
-                                spacing: 0.6)),
+                            style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 0.6)),
                       ],
                     ),
                   ),
@@ -3787,16 +4200,13 @@ class MessageDetailScreen extends StatelessWidget {
                           label: 'VIEW ON MAP',
                           icon: Icons.map_outlined,
                           onPressed: () {
-                            final pt = m.relatedLocation != null
-                                ? _cityPoint(m.relatedLocation!)
-                                : const GeoPoint(0.5, 0.4);
-                            engine.focusRegion(pt);
+                            final pt = m.relatedLocation != null ? cityPoint(m.relatedLocation!) : kWorldCenter;
+                            engine.focusOnLatLng(pt, zoom: 8);
                             Navigator.pop(context);
                           },
                         ),
                       ),
-                    if (m.relatedLocation != null || m.relatedEventId != null)
-                      const SizedBox(width: 10),
+                    if (m.relatedLocation != null || m.relatedEventId != null) const SizedBox(width: 10),
                     Expanded(
                       child: TacticalButton(
                         label: 'CLOSE',
@@ -3823,20 +4233,15 @@ class SettingsScreen extends StatelessWidget {
   final AvengersFinderEngine engine;
   const SettingsScreen({super.key, required this.engine});
 
-  Widget _divider() => Container(
-      height: 1,
-      color: AppColors.divider,
-      margin: const EdgeInsets.symmetric(vertical: 4));
+  Widget _divider() =>
+      Container(height: 1, color: AppColors.divider, margin: const EdgeInsets.symmetric(vertical: 4));
 
   Widget _switchRow(String label, bool value, ValueChanged<bool> onChanged) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label,
-            style:
-                labelStyle(color: AppColors.textPrimary, size: 12, spacing: 1)),
-        Switch(
-            value: value, onChanged: onChanged, activeColor: AppColors.crimson),
+        Text(label, style: labelStyle(color: AppColors.textPrimary, size: 12, spacing: 1)),
+        Switch(value: value, onChanged: onChanged, activeColor: AppColors.crimson),
       ],
     );
   }
@@ -3847,16 +4252,25 @@ class SettingsScreen extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 10.5, spacing: 1)),
-          Text(value,
-              style: labelStyle(
-                  color: AppColors.textPrimary,
-                  size: 10.5,
-                  spacing: 0.4,
-                  weight: FontWeight.w700)),
+          Text(label, style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 1)),
+          Text(value, style: labelStyle(color: AppColors.textPrimary, size: 10.5, spacing: 0.4, weight: FontWeight.w700)),
         ],
+      ),
+    );
+  }
+
+  Widget _styleBtn(String label, bool selected, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.crimson.withOpacity(0.18) : AppColors.panelAlt,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: selected ? AppColors.crimson : AppColors.panelBorder),
+        ),
+        child: Text(label, style: labelStyle(color: selected ? AppColors.crimson : AppColors.textSecondary, size: 9, spacing: 0.6)),
       ),
     );
   }
@@ -3872,9 +4286,7 @@ class SettingsScreen extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: AppColors.bg,
             elevation: 0,
-            title: Text('SETTINGS',
-                style: labelStyle(
-                    color: AppColors.textPrimary, size: 13, spacing: 1.5)),
+            title: Text('SETTINGS', style: labelStyle(color: AppColors.textPrimary, size: 13, spacing: 1.5)),
           ),
           body: SafeArea(
             child: ListView(
@@ -3885,32 +4297,59 @@ class SettingsScreen extends StatelessWidget {
                 HudPanel(
                   child: Column(
                     children: [
-                      _switchRow('SOUND', s.soundOn,
-                          (v) => engine.updateSettings((s) => s.soundOn = v)),
+                      _switchRow('SOUND', s.soundOn, (v) => engine.updateSettings((s) => s.soundOn = v)),
                       _divider(),
-                      _switchRow('HAPTICS', s.hapticsOn,
-                          (v) => engine.updateSettings((s) => s.hapticsOn = v)),
+                      _switchRow('HAPTICS', s.hapticsOn, (v) => engine.updateSettings((s) => s.hapticsOn = v)),
                       _divider(),
-                      _switchRow(
-                          'ANIMATIONS',
-                          s.animationsOn,
-                          (v) =>
-                              engine.updateSettings((s) => s.animationsOn = v)),
+                      _switchRow('ANIMATIONS', s.animationsOn, (v) => engine.updateSettings((s) => s.animationsOn = v)),
                       _divider(),
-                      _switchRow(
-                          'REDUCED MOTION',
-                          s.reducedMotion,
-                          (v) => engine
-                              .updateSettings((s) => s.reducedMotion = v)),
+                      _switchRow('REDUCED MOTION', s.reducedMotion, (v) => engine.updateSettings((s) => s.reducedMotion = v)),
                       _divider(),
-                      _switchRow('HUD EFFECTS', s.hudGlowOn,
-                          (v) => engine.updateSettings((s) => s.hudGlowOn = v)),
+                      _switchRow('HUD EFFECTS', s.hudGlowOn, (v) => engine.updateSettings((s) => s.hudGlowOn = v)),
                       _divider(),
-                      _switchRow(
-                          'AUTO CENTER',
-                          s.autoCenter,
-                          (v) =>
-                              engine.updateSettings((s) => s.autoCenter = v)),
+                      _switchRow('AUTO CENTER', s.autoCenter, (v) => engine.updateSettings((s) => s.autoCenter = v)),
+                      _divider(),
+                      _switchRow('FOLLOW MODE', s.followModeEnabled, (v) => engine.updateSettings((s) => s.followModeEnabled = v)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionLabel('MAP'),
+                const SizedBox(height: 14),
+                HudPanel(
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('MAP STYLE', style: labelStyle(color: AppColors.textPrimary, size: 12, spacing: 1)),
+                          Row(
+                            children: [
+                              _styleBtn('DARK', s.mapStyle == MapStyleMode.dark, () => engine.updateSettings((s) => s.mapStyle = MapStyleMode.dark)),
+                              const SizedBox(width: 6),
+                              _styleBtn('TACTICAL', s.mapStyle == MapStyleMode.tactical, () => engine.updateSettings((s) => s.mapStyle = MapStyleMode.tactical)),
+                            ],
+                          ),
+                        ],
+                      ),
+                      _divider(),
+                      _switchRow('SHOW SIGHTINGS', engine.showSightings, engine.setShowSightings),
+                      _divider(),
+                      _switchRow('SHOW EVENTS', engine.isKindVisible(MarkerKind.event), (v) => engine.setKindVisible(MarkerKind.event, v)),
+                      _divider(),
+                      _switchRow('SHOW ANOMALIES', engine.isKindVisible(MarkerKind.anomaly), (v) => engine.setKindVisible(MarkerKind.anomaly, v)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionLabel('REFERENCE LOCATION'),
+                const SizedBox(height: 10),
+                HudPanel(
+                  child: Column(
+                    children: [
+                      _infoRow('CURRENT REFERENCE', engine.referenceCityName.toUpperCase()),
+                      _divider(),
+                      SizedBox(width: double.infinity, child: TacticalButton(label: 'CYCLE REFERENCE CITY', primary: false, onPressed: engine.cycleReferenceCity)),
                     ],
                   ),
                 ),
@@ -3919,11 +4358,7 @@ class SettingsScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('SIMULATION SPEED',
-                          style: labelStyle(
-                              color: AppColors.textSecondary,
-                              size: 11,
-                              spacing: 1)),
+                      Text('SIMULATION SPEED', style: labelStyle(color: AppColors.textSecondary, size: 11, spacing: 1)),
                       Slider(
                         value: s.simulationSpeed,
                         min: 0.5,
@@ -3940,10 +4375,7 @@ class SettingsScreen extends StatelessWidget {
                 const SizedBox(height: 18),
                 SizedBox(
                   width: double.infinity,
-                  child: TacticalButton(
-                      label: 'RESET SIMULATION',
-                      primary: false,
-                      onPressed: engine.resetSimulation),
+                  child: TacticalButton(label: 'RESET SIMULATION', primary: false, onPressed: engine.resetSimulation),
                 ),
                 const SizedBox(height: 26),
                 const SectionLabel('SYSTEM'),
@@ -3951,10 +4383,9 @@ class SettingsScreen extends StatelessWidget {
                 HudPanel(
                   child: Column(
                     children: [
-                      _infoRow('VERSION', '1.0.0'),
+                      _infoRow('VERSION', '2.0.0'),
                       _divider(),
-                      _infoRow('DIAGNOSTICS',
-                          engine.classifiedUnlocked ? 'UNLOCKED' : 'LOCKED'),
+                      _infoRow('DIAGNOSTICS', engine.classifiedUnlocked ? 'UNLOCKED' : 'LOCKED'),
                     ],
                   ),
                 ),
@@ -3965,8 +4396,7 @@ class SettingsScreen extends StatelessWidget {
                     child: TacticalButton(
                       label: 'OPEN DIAGNOSTICS',
                       onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                            builder: (_) => DebugPanel(engine: engine)),
+                        MaterialPageRoute(builder: (_) => DebugPanel(engine: engine)),
                       ),
                     ),
                   ),
@@ -3978,8 +4408,7 @@ class SettingsScreen extends StatelessWidget {
                     child: Text(
                       'TAP THE SYSTEM TITLE 7x TO UNLOCK DIAGNOSTICS',
                       textAlign: TextAlign.center,
-                      style: labelStyle(
-                          color: AppColors.textFaint, size: 9, spacing: 0.6),
+                      style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.6),
                     ),
                   ),
                 ),
@@ -4004,16 +4433,13 @@ class ClassifiedScreen extends StatefulWidget {
   State<ClassifiedScreen> createState() => _ClassifiedScreenState();
 }
 
-class _ClassifiedScreenState extends State<ClassifiedScreen>
-    with SingleTickerProviderStateMixin {
+class _ClassifiedScreenState extends State<ClassifiedScreen> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
-    _controller =
-        AnimationController(vsync: this, duration: const Duration(seconds: 2))
-          ..repeat();
+    _controller = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
   }
 
   @override
@@ -4030,8 +4456,7 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
       appBar: AppBar(
         backgroundColor: Colors.black,
         elevation: 0,
-        title: Text('CLASSIFIED NETWORK',
-            style: labelStyle(color: AppColors.gold, size: 13, spacing: 2)),
+        title: Text('CLASSIFIED NETWORK', style: labelStyle(color: AppColors.gold, size: 13, spacing: 2)),
       ),
       body: AnimatedBuilder(
         animation: Listenable.merge([engine, _controller]),
@@ -4039,8 +4464,7 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
           return Stack(
             children: [
               Positioned.fill(
-                child: CustomPaint(
-                    painter: _GlitchScanPainter(phase: _controller.value)),
+                child: CustomPaint(painter: _GlitchScanPainter(phase: _controller.value)),
               ),
               SafeArea(
                 child: ListView(
@@ -4052,30 +4476,18 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
                         children: [
                           _row('ACCESS LEVEL', 'OMEGA', AppColors.gold),
                           _divider(),
-                          _row(
-                              'UNKNOWN SIGNALS',
-                              '${engine.events.where((e) => e.type == EventType.anomaly).length}',
-                              AppColors.crimson),
+                          _row('UNKNOWN SIGNALS', '${engine.events.where((e) => e.type == EventType.anomaly).length}', AppColors.crimson),
                           _divider(),
-                          _row(
-                              'UNIDENTIFIED EVENTS',
-                              '${engine.events.where((e) => e.status == EventStatus.monitoring).length}',
-                              AppColors.tacticalBlue),
+                          _row('UNIDENTIFIED EVENTS', '${engine.events.where((e) => e.status == EventStatus.monitoring).length}', AppColors.tacticalBlue),
                           _divider(),
-                          _row(
-                              'OFF-WORLD TRANSMISSIONS',
-                              '${engine.events.where((e) => e.location == 'Deep Space').length}',
-                              AppColors.blueGlow),
+                          _row('OFF-WORLD TRANSMISSIONS', '${engine.events.where((e) => e.location == 'Deep Space').length}', AppColors.blueGlow),
                         ],
                       ),
                     ),
                     const SizedBox(height: 20),
-                    const SectionLabel('CLASSIFIED INTELLIGENCE',
-                        color: AppColors.gold),
+                    const SectionLabel('CLASSIFIED INTELLIGENCE', color: AppColors.gold),
                     const SizedBox(height: 10),
-                    for (final e in engine.events.where((e) =>
-                        e.type == EventType.anomaly ||
-                        e.location == 'Deep Space'))
+                    for (final e in engine.events.where((e) => e.type == EventType.anomaly || e.location == 'Deep Space'))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
                         child: HudPanel(
@@ -4083,18 +4495,9 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(e.title,
-                                  style: const TextStyle(
-                                      color: AppColors.gold,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold)),
+                              Text(e.title, style: const TextStyle(color: AppColors.gold, fontSize: 13, fontWeight: FontWeight.bold)),
                               const SizedBox(height: 6),
-                              Text(e.summary,
-                                  style: labelStyle(
-                                      color: AppColors.textSecondary,
-                                      size: 10.5,
-                                      spacing: 0.3,
-                                      weight: FontWeight.w400)),
+                              Text(e.summary, style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 0.3, weight: FontWeight.w400)),
                             ],
                           ),
                         ),
@@ -4109,10 +4512,7 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
     );
   }
 
-  Widget _divider() => Container(
-      height: 1,
-      color: AppColors.divider,
-      margin: const EdgeInsets.symmetric(vertical: 2));
+  Widget _divider() => Container(height: 1, color: AppColors.divider, margin: const EdgeInsets.symmetric(vertical: 2));
 
   Widget _row(String label, String value, Color color) {
     return Padding(
@@ -4120,12 +4520,8 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: labelStyle(
-                  color: AppColors.textSecondary, size: 10.5, spacing: 1)),
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 13, fontWeight: FontWeight.bold)),
+          Text(label, style: labelStyle(color: AppColors.textSecondary, size: 10.5, spacing: 1)),
+          Text(value, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold)),
         ],
       ),
     );
@@ -4140,13 +4536,11 @@ class _GlitchScanPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = AppColors.gold.withOpacity(0.04);
     final y = size.height * phase;
-    canvas.drawRect(Rect.fromLTWH(0, y, size.width, 2),
-        paint..color = AppColors.gold.withOpacity(0.12));
+    canvas.drawRect(Rect.fromLTWH(0, y, size.width, 2), paint..color = AppColors.gold.withOpacity(0.12));
   }
 
   @override
-  bool shouldRepaint(covariant _GlitchScanPainter oldDelegate) =>
-      oldDelegate.phase != phase;
+  bool shouldRepaint(covariant _GlitchScanPainter oldDelegate) => oldDelegate.phase != phase;
 }
 
 // =====================================================================
@@ -4177,9 +4571,7 @@ class DebugPanel extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: AppColors.bg,
             elevation: 0,
-            title: Text('DIAGNOSTICS',
-                style: labelStyle(
-                    color: AppColors.textPrimary, size: 13, spacing: 2)),
+            title: Text('DIAGNOSTICS', style: labelStyle(color: AppColors.textPrimary, size: 13, spacing: 2)),
           ),
           body: SafeArea(
             child: ListView(
@@ -4188,16 +4580,21 @@ class DebugPanel extends StatelessWidget {
                 const SectionLabel('SIMULATION CONTROL'),
                 const SizedBox(height: 12),
                 _btn('SPAWN HERO SIGNAL', engine.debugSpawnHeroSignal),
-                _btn(
-                    'SPAWN MULTIPLE SIGNALS', engine.debugSpawnMultipleSignals),
+                _btn('SPAWN MULTIPLE SIGNALS', engine.debugSpawnMultipleSignals),
                 _btn('TRIGGER EVENT', engine.debugTriggerEvent),
                 _btn('TRIGGER ANOMALY', engine.debugTriggerAnomaly),
                 _btn('TRIGGER GLOBAL ALERT', engine.debugTriggerGlobalAlert),
-                _btn('TRIGGER OFF-WORLD SIGNAL',
-                    engine.debugTriggerOffWorldSignal),
-                _btn('MOVE SELECTED HERO', engine.debugMoveSelectedHero),
+                _btn('TRIGGER OFF-WORLD SIGNAL', engine.debugTriggerOffWorldSignal),
                 _btn('CLEAR ALL', engine.debugClearAll),
                 _btn('RESET SIMULATION', engine.resetSimulation),
+                const SizedBox(height: 20),
+                const SectionLabel('MAP CONTROL'),
+                const SizedBox(height: 12),
+                _btn('SPAWN HERO AT CITY', engine.debugSpawnHeroAtCity),
+                _btn('MOVE SELECTED HERO', engine.debugMoveSelectedHero),
+                _btn('SET USER REFERENCE CITY', engine.cycleReferenceCity),
+                _btn('FOLLOW SELECTED HERO', engine.debugFollowSelectedHero),
+                _btn('RESET MAP', engine.centerMap),
                 const SizedBox(height: 20),
                 const SectionLabel('SET SIGNAL STRENGTH'),
                 const SizedBox(height: 12),
@@ -4211,10 +4608,7 @@ class DebugPanel extends StatelessWidget {
                             children: [
                               Expanded(
                                 child: Text(h.name.toUpperCase(),
-                                    style: labelStyle(
-                                        color: AppColors.textPrimary,
-                                        size: 10.5,
-                                        spacing: 0.6)),
+                                    style: labelStyle(color: AppColors.textPrimary, size: 10.5, spacing: 0.6)),
                               ),
                               Expanded(
                                 flex: 2,
@@ -4224,8 +4618,7 @@ class DebugPanel extends StatelessWidget {
                                   max: 100,
                                   activeColor: h.accent,
                                   inactiveColor: AppColors.panelBorder,
-                                  onChanged: (v) =>
-                                      engine.debugSetSignalStrength(h.id, v),
+                                  onChanged: (v) => engine.debugSetSignalStrength(h.id, v),
                                 ),
                               ),
                             ],
