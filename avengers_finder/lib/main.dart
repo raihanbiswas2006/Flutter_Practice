@@ -82,8 +82,6 @@ enum ThreatLevel { low, medium, high, critical }
 
 enum MessagePriority { normal, high, classified }
 
-/// WORLD = full global view. CITY = focused regional view. FOLLOW = camera
-/// is actively tracking a followed hero's simulated movement.
 enum MapMode { world, city, follow }
 
 enum MarkerKind { hero, confirmed, rumored, event, anomaly }
@@ -91,6 +89,8 @@ enum MarkerKind { hero, confirmed, rumored, event, anomaly }
 enum HeroSortMode { signal, recent, name, activity }
 
 enum MapStyleMode { dark, tactical }
+
+enum AlertPriority { normal, anomaly, global, critical, classified }
 
 extension ThreatX on ThreatLevel {
   String get label => switch (this) {
@@ -210,10 +210,6 @@ extension HeroSortModeX on HeroSortMode {
 // =====================================================================
 // GEOGRAPHY
 // =====================================================================
-//
-// The app now uses real latitude/longitude for map placement. Hero
-// locations remain a fictional/simulated intelligence feed — this is a
-// geography-accurate MAP, not a claim about real Avengers sightings.
 
 class CityRef {
   final String name;
@@ -222,10 +218,6 @@ class CityRef {
   const CityRef(this.name, this.point, {this.fictional = false});
 }
 
-/// Seeded city references. Real cities use their real coordinates.
-/// Fictional MCU locations (Wakanda, Sokovia) use a plausible real-world
-/// reference point purely so they can be placed on the map; "Deep Space"
-/// uses a fixed placeholder point representing a satellite uplink station.
 const List<CityRef> kCities = [
   CityRef('New York', LatLng(40.7128, -74.0060)),
   CityRef('Washington', LatLng(38.9072, -77.0369)),
@@ -249,9 +241,6 @@ CityRef cityRef(String name) =>
 
 LatLng cityPoint(String name) => cityRef(name).point;
 
-/// Reference locations for the simulated "current user" position. Using a
-/// picklist avoids requesting real GPS permission for what is a fictional
-/// simulation.
 const List<CityRef> kReferenceCities = [
   CityRef('New York', LatLng(40.7128, -74.0060)),
   CityRef('London', LatLng(51.5074, -0.1278)),
@@ -264,7 +253,6 @@ const double kWorldZoom = 2.4;
 
 double _deg2rad(double deg) => deg * pi / 180;
 
-/// Great-circle distance between two coordinates, in kilometers.
 double haversineKm(double lat1, double lon1, double lat2, double lon2) {
   const r = 6371.0;
   final dLat = _deg2rad(lat2 - lat1);
@@ -289,16 +277,16 @@ class HeroProfile {
   final String id;
   final String name;
   final String codename;
-  final Color accent; // primary hero-specific accent color
+  final Color accent;
   final Color secondaryAccent;
   final int avatarSeed;
   String region;
   double latitude;
   double longitude;
-  double signal; // 0-100
+  double signal;
   SignalStatus status;
   ThreatLevel threat;
-  String activity; // HIGH / MEDIUM / LOW
+  String activity;
   String missionStatus;
   DateTime lastSighting;
 
@@ -321,9 +309,6 @@ class HeroProfile {
   });
 
   LatLng get location => LatLng(latitude, longitude);
-
-  /// Deterministic portrait-style headshot. If this ever fails to load,
-  /// callers must fall back to hero initials inside the accent ring.
   String get avatarUrl => 'https://i.pravatar.cc/300?img=$avatarSeed';
 
   String get initials {
@@ -435,38 +420,40 @@ class AlertBanner {
   final String subtitle;
   final Color color;
   final IconData icon;
+  final AlertPriority priority;
+  final DateTime timestamp;
+  final String? relatedHeroId;
+  final String? relatedEventId;
+
   AlertBanner({
     required this.id,
     required this.title,
     required this.subtitle,
     required this.color,
     required this.icon,
-  });
+    this.priority = AlertPriority.normal,
+    DateTime? timestamp,
+    this.relatedHeroId,
+    this.relatedEventId,
+  }) : timestamp = timestamp ?? DateTime.now();
 }
 
-// =====================================================================
-// SEED DATA — CENTRALIZED HERO IDENTITY (color + avatar per hero)
-// =====================================================================
-//
-// Every hero's color identity is defined exactly once, here, and reused
-// everywhere (list rows, map markers, profile screens, filters, buttons).
-
 const List<(Color, Color)> _heroPalette = [
-  (Color(0xFFE23B3B), Color(0xFFE8B23D)), // Iron Man — red / gold
-  (Color(0xFF3E6FE0), Color(0xFFC7CDD6)), // Captain America — blue / white
-  (Color(0xFF4FA6FF), Color(0xFFB9E1FF)), // Thor — electric blue
-  (Color(0xFF3DDC84), Color(0xFF1F7A46)), // Hulk — green
-  (Color(0xFFD81E3F), Color(0xFF1A1A1A)), // Black Widow — crimson
-  (Color(0xFF8A5CF6), Color(0xFF4B2E91)), // Hawkeye — violet
-  (Color(0xFFE23BD0), Color(0xFF7A1FA0)), // Scarlet Witch — magenta
-  (Color(0xFFD8A94A), Color(0xFF3DDC84)), // Vision — gold / green
-  (Color(0xFFE0263F), Color(0xFF3E6FE0)), // Spider-Man — red / blue
-  (Color(0xFF7A4FE0), Color(0xFF2D2350)), // Black Panther — violet
-  (Color(0xFFE8792F), Color(0xFF6B1FA0)), // Doctor Strange — orange
-  (Color(0xFFD8433D), Color(0xFF8A2E2E)), // Ant-Man — red
-  (Color(0xFFD8A94A), Color(0xFF3E6FE0)), // Captain Marvel — gold / blue
-  (Color(0xFF9E2B2B), Color(0xFF1F3A5F)), // Falcon — dark red / blue
-  (Color(0xFF6D8AA8), Color(0xFF2E3B47)), // Winter Soldier — steel blue
+  (Color(0xFFE23B3B), Color(0xFFE8B23D)),
+  (Color(0xFF3E6FE0), Color(0xFFC7CDD6)),
+  (Color(0xFF4FA6FF), Color(0xFFB9E1FF)),
+  (Color(0xFF3DDC84), Color(0xFF1F7A46)),
+  (Color(0xFFD81E3F), Color(0xFF1A1A1A)),
+  (Color(0xFF8A5CF6), Color(0xFF4B2E91)),
+  (Color(0xFFE23BD0), Color(0xFF7A1FA0)),
+  (Color(0xFFD8A94A), Color(0xFF3DDC84)),
+  (Color(0xFFE0263F), Color(0xFF3E6FE0)),
+  (Color(0xFF7A4FE0), Color(0xFF2D2350)),
+  (Color(0xFFE8792F), Color(0xFF6B1FA0)),
+  (Color(0xFFD8433D), Color(0xFF8A2E2E)),
+  (Color(0xFFD8A94A), Color(0xFF3E6FE0)),
+  (Color(0xFF9E2B2B), Color(0xFF1F3A5F)),
+  (Color(0xFF6D8AA8), Color(0xFF2E3B47)),
 ];
 
 // =====================================================================
@@ -481,26 +468,35 @@ class AvengersFinderEngine extends ChangeNotifier {
   final List<Sighting> sightings = [];
   final List<FinderEvent> events = [];
   final List<IntelligenceMessage> messages = [];
-  final List<AlertBanner> alerts = [];
 
-  // ---------------- map / camera state (persists across tab switches) ----
+  // Smart Alert Queue Architecture
+  AlertBanner? activeAlert;
+  final List<AlertBanner> queuedAlerts = [];
+  final List<AlertBanner> alertHistory = [];
+  Timer? _activeAlertTimer;
+  final List<({String key, DateTime time})> _recentAlertDebounce = [];
+
+  // Navigation / Tab Switcher Hook
+  void Function(int tabIndex)? onNavigateTab;
+
+  // Map / Camera State
   MapMode mapMode = MapMode.world;
   LatLng mapCenter = kWorldCenter;
   double mapZoom = kWorldZoom;
-  int cameraRequestId = 0; // bumped to request an animated camera move
+  int cameraRequestId = 0;
 
-  // ---------------- follow system ----------------
+  // Follow
   final Set<String> followedHeroIds = {};
   String? followingHeroId;
 
-  // ---------------- simulated reference location (no GPS permission) -----
+  // Simulated Reference
   String referenceCityName = 'New York';
   double referenceLatitude = 40.7128;
   double referenceLongitude = -74.0060;
 
-  // ---------------- filters / search / sort ----------------
+  // Filters & Search
   Set<MarkerKind> activeFilters = MarkerKind.values.toSet();
-  final Set<String> heroNameFilters = {}; // empty == all heroes shown
+  final Set<String> heroNameFilters = {};
   bool filterActiveOnly = false;
   bool filterFollowedOnly = false;
   String searchQuery = '';
@@ -522,7 +518,6 @@ class AvengersFinderEngine extends ChangeNotifier {
 
   String _nextId(String prefix) => '$prefix-${_idCounter++}';
 
-  // ---------------- derived metrics ----------------
   int get activeHeroCount => heroes.where((h) => h.status != SignalStatus.dormant).length;
   int get confirmedSightingCount => sightings.where((s) => s.status == SightingStatus.confirmed).length;
   int get activeEventCount => events.where((e) => e.status == EventStatus.active).length;
@@ -555,7 +550,6 @@ class AvengersFinderEngine extends ChangeNotifier {
     return list;
   }
 
-  /// Heroes sorted by distance from the simulated reference location.
   List<({HeroProfile hero, double km})> get nearbyHeroes {
     final list = heroes
         .map((h) => (hero: h, km: haversineKm(referenceLatitude, referenceLongitude, h.latitude, h.longitude)))
@@ -641,7 +635,7 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- seeding ----------------
+  // ---------------- SEEDING ----------------
 
   void _seed() {
     final roster = <(String name, String codename, String region)>[
@@ -690,7 +684,6 @@ class AvengersFinderEngine extends ChangeNotifier {
       ));
     }
 
-    // initial sightings
     for (var i = 0; i < 24; i++) {
       final h = heroes[_rng.nextInt(heroes.length)];
       sightings.insert(
@@ -704,14 +697,13 @@ class AvengersFinderEngine extends ChangeNotifier {
           latitude: h.latitude + (_rng.nextDouble() - 0.5) * 0.3,
           longitude: h.longitude + (_rng.nextDouble() - 0.5) * 0.3,
           time: DateTime.now().subtract(Duration(minutes: _rng.nextInt(600))),
-          status: SightingStatus.values[_rng.nextInt(3)], // confirmed / rumored / unverified
+          status: SightingStatus.values[_rng.nextInt(3)],
           confidence: 55 + _rng.nextInt(45).toDouble(),
           source: ['SATELLITE', 'FIELD AGENT', 'CIVILIAN REPORT', 'DRONE SWEEP'][_rng.nextInt(4)],
         ),
       );
     }
 
-    // initial events
     events.add(FinderEvent(
       id: _nextId('EVT'),
       title: 'AVENGERS ACTIVITY SPIKE',
@@ -749,7 +741,6 @@ class AvengersFinderEngine extends ChangeNotifier {
       summary: 'Unclassified energy reading picked up outside standard orbit range.',
     ));
 
-    // initial messages
     messages.add(IntelligenceMessage(
       id: _nextId('MSG'),
       title: 'SYSTEM ALERT',
@@ -777,18 +768,9 @@ class AvengersFinderEngine extends ChangeNotifier {
       body: 'An unknown energy signature has been logged outside standard orbit parameters. Access restricted pending review.',
       relatedEventId: events.last.id,
     ));
-    messages.add(IntelligenceMessage(
-      id: _nextId('MSG'),
-      title: 'MISSION UPDATE',
-      priority: MessagePriority.normal,
-      time: DateTime.now().subtract(const Duration(hours: 6)),
-      sender: 'FIELD COMMAND',
-      body: 'Multiple hero signals are converging near a single coordinate. Monitoring for further movement.',
-      read: true,
-    ));
   }
 
-  // ---------------- simulation loop ----------------
+  // ---------------- SIMULATION LOOP ----------------
 
   int _scaled(int ms) => (ms / settings.simulationSpeed).round().clamp(200, 20000);
 
@@ -810,8 +792,6 @@ class AvengersFinderEngine extends ChangeNotifier {
           : (h.signal > 25 ? SignalStatus.weak : SignalStatus.dormant);
 
       if (_rng.nextDouble() < 0.35) {
-        // Small real-world degree increments so markers visibly glide
-        // rather than teleport.
         h.latitude = (h.latitude + (_rng.nextDouble() * 0.6 - 0.3)).clamp(-85.0, 85.0);
         h.longitude = (h.longitude + (_rng.nextDouble() * 0.6 - 0.3)).clamp(-179.0, 179.0);
       }
@@ -854,11 +834,14 @@ class AvengersFinderEngine extends ChangeNotifier {
     if (sightings.length > 200) sightings.removeRange(200, sightings.length);
 
     if (status == SightingStatus.confirmed && _rng.nextDouble() < 0.3) {
-      _pushAlert(
+      _scheduleAlert(
         title: 'NEW SIGNAL',
-        subtitle: '${h.name.toUpperCase()} DETECTED',
+        subtitle: '${h.name.toUpperCase()} • ${h.region.toUpperCase()}',
         color: h.accent,
         icon: Icons.podcasts_rounded,
+        priority: AlertPriority.normal,
+        relatedHeroId: h.id,
+        delayMs: 800,
       );
     }
   }
@@ -920,26 +903,120 @@ class AvengersFinderEngine extends ChangeNotifier {
     }
   }
 
+  // ---------------- SMART NOTIFICATION QUEUE ENGINE ----------------
+
+  void _scheduleAlert({
+    required String title,
+    required String subtitle,
+    required Color color,
+    required IconData icon,
+    AlertPriority priority = AlertPriority.normal,
+    String? relatedHeroId,
+    String? relatedEventId,
+    int delayMs = 600,
+  }) {
+    if (delayMs <= 0) {
+      _pushAlert(
+        title: title,
+        subtitle: subtitle,
+        color: color,
+        icon: icon,
+        priority: priority,
+        relatedHeroId: relatedHeroId,
+        relatedEventId: relatedEventId,
+      );
+    } else {
+      Timer(Duration(milliseconds: delayMs), () {
+        _pushAlert(
+          title: title,
+          subtitle: subtitle,
+          color: color,
+          icon: icon,
+          priority: priority,
+          relatedHeroId: relatedHeroId,
+          relatedEventId: relatedEventId,
+        );
+      });
+    }
+  }
+
   void _pushAlert({
     required String title,
     required String subtitle,
     required Color color,
     required IconData icon,
+    AlertPriority priority = AlertPriority.normal,
+    String? relatedHeroId,
+    String? relatedEventId,
   }) {
+    // Duplicate suppression rule (3.5s window)
+    final key = '$title::$subtitle';
+    final now = DateTime.now();
+    _recentAlertDebounce.removeWhere((item) => now.difference(item.time).inSeconds >= 4);
+    if (_recentAlertDebounce.any((item) => item.key == key)) {
+      return;
+    }
+    _recentAlertDebounce.add((key: key, time: now));
+
     final alert = AlertBanner(
       id: _nextId('ALT'),
       title: title,
       subtitle: subtitle,
       color: color,
       icon: icon,
+      priority: priority,
+      timestamp: now,
+      relatedHeroId: relatedHeroId,
+      relatedEventId: relatedEventId,
     );
-    alerts.add(alert);
-    if (alerts.length > 3) alerts.removeAt(0);
-    Timer(const Duration(seconds: 4), () {
-      alerts.removeWhere((a) => a.id == alert.id);
+
+    // Save into history bounded to 10
+    alertHistory.insert(0, alert);
+    if (alertHistory.length > 10) {
+      alertHistory.removeLast();
+    }
+
+    if (activeAlert == null) {
+      _showLiveAlert(alert);
+    } else {
+      // Add to queue with priority sort
+      queuedAlerts.add(alert);
+      queuedAlerts.sort((a, b) => b.priority.index.compareTo(a.priority.index));
+      if (queuedAlerts.length > 10) {
+        queuedAlerts.removeLast();
+      }
       notifyListeners();
+    }
+  }
+
+  void _showLiveAlert(AlertBanner alert) {
+    activeAlert = alert;
+    _activeAlertTimer?.cancel();
+    _haptic(warning: alert.priority == AlertPriority.critical || alert.priority == AlertPriority.classified);
+    notifyListeners();
+
+    _activeAlertTimer = Timer(const Duration(milliseconds: 5500), () {
+      dismissActiveAlert();
     });
-    _haptic();
+  }
+
+  void dismissActiveAlert() {
+    _activeAlertTimer?.cancel();
+    activeAlert = null;
+    if (queuedAlerts.isNotEmpty) {
+      final next = queuedAlerts.removeAt(0);
+      _showLiveAlert(next);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void clearAlertCenter() {
+    _activeAlertTimer?.cancel();
+    activeAlert = null;
+    queuedAlerts.clear();
+    alertHistory.clear();
+    notifyListeners();
   }
 
   void _haptic({bool warning = false}) {
@@ -951,26 +1028,26 @@ class AvengersFinderEngine extends ChangeNotifier {
     }
   }
 
-  // ---------------- title tap / classified unlock ----------------
+  // ---------------- EASTER EGGS & CLASSIFIED UNLOCK ----------------
 
   bool tapTitle() {
     _titleTaps++;
     if (_titleTaps >= 7 && !classifiedUnlocked) {
       classifiedUnlocked = true;
       _titleTaps = 0;
-      _pushAlert(
+      _scheduleAlert(
         title: 'CLASSIFIED ACCESS GRANTED',
         subtitle: 'OMEGA CLEARANCE UNLOCKED',
         color: AppColors.gold,
         icon: Icons.lock_open_rounded,
+        priority: AlertPriority.classified,
+        delayMs: 300,
       );
       notifyListeners();
       return true;
     }
     return false;
   }
-
-  // ---------------- special / rare events (easter eggs) ----------------
 
   void triggerConvergence() {
     final chosen = (heroes.toList()..shuffle(_rng)).take(3).toList();
@@ -995,11 +1072,14 @@ class AvengersFinderEngine extends ChangeNotifier {
       summary: 'Several independent hero signals have converged on a single coordinate near ${city.name}.',
     );
     events.insert(0, evt);
-    _pushAlert(
+    _scheduleAlert(
       title: 'GLOBAL EVENT',
-      subtitle: 'MULTIPLE HERO SIGNALS',
+      subtitle: 'MULTIPLE HERO SIGNALS • ${city.name.toUpperCase()}',
       color: AppColors.tacticalBlue,
       icon: Icons.hub_rounded,
+      priority: AlertPriority.global,
+      relatedEventId: evt.id,
+      delayMs: 700,
     );
     notifyListeners();
   }
@@ -1018,11 +1098,14 @@ class AvengersFinderEngine extends ChangeNotifier {
       summary: 'A simultaneous energy spike has been detected across several monitoring stations worldwide.',
     );
     events.insert(0, evt);
-    _pushAlert(
+    _scheduleAlert(
       title: 'GLOBAL EVENT',
       subtitle: 'ENERGY SPIKE DETECTED',
       color: AppColors.gold,
       icon: Icons.flash_on_rounded,
+      priority: AlertPriority.global,
+      relatedEventId: evt.id,
+      delayMs: 700,
     );
     notifyListeners();
   }
@@ -1042,11 +1125,14 @@ class AvengersFinderEngine extends ChangeNotifier {
       summary: 'An unidentified signal pattern has appeared near ${city.name}. Origin unknown.',
     );
     events.insert(0, evt);
-    _pushAlert(
+    _scheduleAlert(
       title: 'ANOMALY',
-      subtitle: 'UNKNOWN SIGNAL DETECTED',
+      subtitle: 'UNKNOWN SIGNAL DETECTED • ${city.name.toUpperCase()}',
       color: AppColors.goldGlow,
       icon: Icons.warning_amber_rounded,
+      priority: AlertPriority.anomaly,
+      relatedEventId: evt.id,
+      delayMs: 800,
     );
     notifyListeners();
   }
@@ -1078,16 +1164,19 @@ class AvengersFinderEngine extends ChangeNotifier {
         relatedEventId: evt.id,
       ),
     );
-    _pushAlert(
+    _scheduleAlert(
       title: 'ANOMALY',
-      subtitle: 'OFF-WORLD SIGNAL',
+      subtitle: 'OFF-WORLD SIGNAL DETECTED',
       color: AppColors.blueGlow,
       icon: Icons.satellite_alt_rounded,
+      priority: AlertPriority.classified,
+      relatedEventId: evt.id,
+      delayMs: 900,
     );
     notifyListeners();
   }
 
-  // ---------------- filters / search / selection ----------------
+  // ---------------- FILTERS / SELECTION / MAP ACTIONS ----------------
 
   void toggleFilter(MarkerKind kind) {
     if (activeFilters.contains(kind)) {
@@ -1150,8 +1239,6 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- map / camera control ----------------
-
   void _bumpCamera() => cameraRequestId++;
 
   void focusOnLatLng(LatLng point, {double zoom = 9, MapMode mode = MapMode.city}) {
@@ -1184,9 +1271,6 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Called by the map widget after a user drag/pinch gesture. Keeps
-  /// engine state in sync without re-triggering an animated camera jump,
-  /// and cancels follow mode per the "manual pan disables follow" rule.
   void notifyManualPan(LatLng center, double zoom) {
     mapCenter = center;
     mapZoom = zoom;
@@ -1248,8 +1332,6 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- settings mutators ----------------
-
   void updateSettings(void Function(AppSettings s) mutate) {
     mutate(settings);
     notifyListeners();
@@ -1261,7 +1343,7 @@ class AvengersFinderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- debug controls ----------------
+  // ---------------- DIAGNOSTICS & DEBUG ----------------
 
   void debugSpawnHeroSignal() {
     final h = heroes[_rng.nextInt(heroes.length)];
@@ -1290,7 +1372,7 @@ class AvengersFinderEngine extends ChangeNotifier {
     sightings.clear();
     events.clear();
     messages.clear();
-    alerts.clear();
+    clearAlertCenter();
     notifyListeners();
   }
 
@@ -1333,11 +1415,15 @@ class AvengersFinderEngine extends ChangeNotifier {
   }
 
   void resetSimulation() {
+    _activeAlertTimer?.cancel();
+    activeAlert = null;
+    queuedAlerts.clear();
+    alertHistory.clear();
+    _recentAlertDebounce.clear();
     heroes.clear();
     sightings.clear();
     events.clear();
     messages.clear();
-    alerts.clear();
     followedHeroIds.clear();
     followingHeroId = null;
     _titleTaps = 0;
@@ -1350,6 +1436,7 @@ class AvengersFinderEngine extends ChangeNotifier {
   @override
   void dispose() {
     _timer?.cancel();
+    _activeAlertTimer?.cancel();
     super.dispose();
   }
 }
@@ -1482,11 +1569,6 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// Portrait-style hero avatar: a circular headshot inside a hero-colored
-/// ring, with a deterministic initials + gradient fallback so the UI never
-/// shows a broken-image icon (offline, network failure, etc). This is the
-/// single source of hero visual identity — reused across every screen and
-/// the map markers.
 class HeroEmblem extends StatelessWidget {
   final HeroProfile hero;
   final double size;
@@ -1600,7 +1682,7 @@ String clock(DateTime t) =>
     '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 // =====================================================================
-// REAL-WORLD MAP (flutter_map + OpenStreetMap/CARTO dark tiles)
+// REAL-WORLD MAP
 // =====================================================================
 
 class _MapMarkerData {
@@ -1634,9 +1716,6 @@ class _MarkerCluster {
   _MarkerCluster(this.center, this.items);
 }
 
-/// Groups markers of the same kind that fall within a zoom-relative
-/// distance of each other, so overlapping signals in the same city remain
-/// selectable instead of stacking into an unusable pile.
 List<_MarkerCluster> _clusterMarkers(List<_MapMarkerData> items, double zoom) {
   final eps = (6.0 / pow(2, zoom - 2)).clamp(0.03, 10.0);
   final remaining = items.toList();
@@ -2327,12 +2406,86 @@ class _BootGridPainter extends CustomPainter {
 }
 
 // =====================================================================
-// WELCOME SCREEN
+// WELCOME SCREEN (CINEMATIC FINDER START FLOW)
 // =====================================================================
 
-class WelcomeScreen extends StatelessWidget {
+class WelcomeScreen extends StatefulWidget {
   final VoidCallback onStart;
-  const WelcomeScreen({super.key, required this.onStart});
+  final AvengersFinderEngine engine;
+  const WelcomeScreen({super.key, required this.onStart, required this.engine});
+
+  @override
+  State<WelcomeScreen> createState() => _WelcomeScreenState();
+}
+
+class _WelcomeScreenState extends State<WelcomeScreen> {
+  bool _isSearching = false;
+  String _statusText = '';
+  double _scanProgress = 0.0;
+  Timer? _flowTimer;
+
+  @override
+  void dispose() {
+    _flowTimer?.cancel();
+    super.dispose();
+  }
+
+  void _beginCinematicSearch() {
+    if (_isSearching) return;
+    setState(() {
+      _isSearching = true;
+      _statusText = 'INITIALIZING SCAN...';
+      _scanProgress = 0.1;
+    });
+
+    if (widget.engine.settings.hapticsOn) {
+      HapticFeedback.lightImpact();
+    }
+
+    // Step 1: Scanning region (~2.0 sec)
+    _flowTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (!mounted) return;
+      setState(() {
+        _statusText = 'SCANNING REGIONAL FREQUENCIES...';
+        _scanProgress = 0.35;
+      });
+      if (widget.engine.settings.hapticsOn) HapticFeedback.selectionClick();
+
+      // Step 2: Analyzing signal (~1.8 sec)
+      _flowTimer = Timer(const Duration(milliseconds: 1800), () {
+        if (!mounted) return;
+        setState(() {
+          _statusText = 'ANALYZING NETWORK SIGNATURES...';
+          _scanProgress = 0.65;
+        });
+        if (widget.engine.settings.hapticsOn) HapticFeedback.selectionClick();
+
+        // Step 3: Verifying signal (~1.6 sec)
+        _flowTimer = Timer(const Duration(milliseconds: 1600), () {
+          if (!mounted) return;
+          setState(() {
+            _statusText = 'VERIFYING TARGET SIGNALS...';
+            _scanProgress = 0.90;
+          });
+          if (widget.engine.settings.hapticsOn) HapticFeedback.mediumImpact();
+
+          // Step 4: Target Confirmed (~0.8 sec)
+          _flowTimer = Timer(const Duration(milliseconds: 800), () {
+            if (!mounted) return;
+            setState(() {
+              _statusText = 'TARGET SIGNALS CONFIRMED';
+              _scanProgress = 1.0;
+            });
+
+            // Delayed completion into main shell
+            Timer(const Duration(milliseconds: 600), () {
+              if (mounted) widget.onStart();
+            });
+          });
+        });
+      });
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2380,10 +2533,28 @@ class WelcomeScreen extends StatelessWidget {
                 ],
               ),
               const Spacer(),
-              SizedBox(
-                width: double.infinity,
-                child: TacticalButton(label: 'START FINDER', onPressed: onStart, icon: Icons.travel_explore_rounded),
-              ),
+              if (_isSearching) ...[
+                Text(_statusText, style: labelStyle(color: AppColors.crimsonGlow, size: 10.5, spacing: 1.2)),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: LinearProgressIndicator(
+                    value: _scanProgress,
+                    backgroundColor: AppColors.panelBorder,
+                    color: AppColors.crimson,
+                    minHeight: 3,
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ] else
+                SizedBox(
+                  width: double.infinity,
+                  child: TacticalButton(
+                    label: 'START FINDER',
+                    onPressed: _beginCinematicSearch,
+                    icon: Icons.travel_explore_rounded,
+                  ),
+                ),
               const SizedBox(height: 16),
               Text(
                 'INTERACT WITH THE MAP TO EXPLORE ACTIVE SIGNALS',
@@ -2470,7 +2641,7 @@ class _AppFlowRootState extends State<AppFlowRoot> {
       case _FlowStage.boot:
         return BootScreen(onComplete: () => setState(() => _stage = _FlowStage.welcome));
       case _FlowStage.welcome:
-        return WelcomeScreen(onStart: () => setState(() => _stage = _FlowStage.main));
+        return WelcomeScreen(engine: engine, onStart: () => setState(() => _stage = _FlowStage.main));
       case _FlowStage.main:
         return MainShell(engine: engine);
     }
@@ -2500,6 +2671,14 @@ class _MainShellState extends State<MainShell> {
     Icons.bolt_rounded,
     Icons.mail_outline_rounded,
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.engine.onNavigateTab = (idx) {
+      if (mounted) setState(() => _tab = idx);
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2537,6 +2716,27 @@ class _MainShellState extends State<MainShell> {
               ),
             ),
             actions: [
+              if (engine.alertHistory.isNotEmpty || engine.activeAlert != null)
+                IconButton(
+                  tooltip: 'Alert Center',
+                  icon: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      const Icon(Icons.notifications_none_rounded, color: AppColors.textSecondary, size: 20),
+                      if (engine.queuedAlerts.isNotEmpty)
+                        Positioned(
+                          right: -3,
+                          top: -3,
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(color: AppColors.crimson, shape: BoxShape.circle),
+                          ),
+                        ),
+                    ],
+                  ),
+                  onPressed: () => _openAlertCenterSheet(context, engine),
+                ),
               if (engine.classifiedUnlocked)
                 IconButton(
                   icon: const Icon(Icons.security_rounded, color: AppColors.gold, size: 20),
@@ -2553,17 +2753,7 @@ class _MainShellState extends State<MainShell> {
               const SizedBox(width: 4),
             ],
           ),
-          body: Stack(
-            children: [
-              IndexedStack(index: _tab, children: screens),
-              Positioned(
-                top: 6,
-                left: 0,
-                right: 0,
-                child: _AlertStack(engine: engine),
-              ),
-            ],
-          ),
+          body: IndexedStack(index: _tab, children: screens),
           bottomNavigationBar: Container(
             decoration: const BoxDecoration(
               color: AppColors.bgAlt,
@@ -2630,48 +2820,277 @@ class _MainShellState extends State<MainShell> {
   }
 }
 
-class _AlertStack extends StatelessWidget {
+// =====================================================================
+// ALERT CENTER SHEET
+// =====================================================================
+
+void _openAlertCenterSheet(BuildContext context, AvengersFinderEngine engine) {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (_) => AlertCenterSheet(engine: engine),
+  );
+}
+
+class AlertCenterSheet extends StatelessWidget {
   final AvengersFinderEngine engine;
-  const _AlertStack({required this.engine});
+  const AlertCenterSheet({super.key, required this.engine});
 
   @override
   Widget build(BuildContext context) {
-    if (engine.alerts.isEmpty) return const SizedBox.shrink();
-    return Column(
-      children: engine.alerts.reversed.map((a) {
+    return AnimatedBuilder(
+      animation: engine,
+      builder: (context, _) {
+        final list = engine.alertHistory;
         return Container(
-          margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: AppColors.panel.withOpacity(0.97),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: a.color.withOpacity(0.6)),
-            boxShadow: [BoxShadow(color: a.color.withOpacity(0.25), blurRadius: 12)],
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.72),
+          decoration: const BoxDecoration(
+            color: AppColors.panel,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            border: Border(top: BorderSide(color: AppColors.panelBorder)),
           ),
-          child: Row(
-            children: [
-              Icon(a.icon, color: a.color, size: 16),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(color: AppColors.panelBorder, borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
                   children: [
-                    Text(a.title, style: labelStyle(color: a.color, size: 10.5, spacing: 1.4)),
-                    Text(a.subtitle,
-                        style: labelStyle(color: AppColors.textSecondary, size: 10, spacing: 0.6, weight: FontWeight.w400)),
+                    const SectionLabel('ALERT CENTER'),
+                    const Spacer(),
+                    if (list.isNotEmpty)
+                      InkWell(
+                        onTap: () {
+                          engine.clearAlertCenter();
+                          Navigator.pop(context);
+                        },
+                        child: Text('CLEAR ALL', style: labelStyle(color: AppColors.crimson, size: 9.5, spacing: 0.6)),
+                      ),
                   ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 4),
+                Text('SYSTEM SIGNAL AND ANOMALY LOG',
+                    style: labelStyle(color: AppColors.textFaint, size: 8.5, spacing: 0.5, weight: FontWeight.w400)),
+                const SizedBox(height: 14),
+                Expanded(
+                  child: list.isEmpty
+                      ? const Center(
+                          child: EmptyState(
+                            title: 'NO ALERTS RECORDED',
+                            subtitle: 'ALL SYSTEMS NOMINAL.',
+                            icon: Icons.notifications_off_outlined,
+                          ),
+                        )
+                      : ListView.separated(
+                          itemCount: list.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 8),
+                          itemBuilder: (context, i) {
+                            final alert = list[i];
+                            return InkWell(
+                              onTap: () {
+                                Navigator.pop(context);
+                                if (alert.relatedHeroId != null) {
+                                  final hero = engine.heroes.where((h) => h.id == alert.relatedHeroId).firstOrNull;
+                                  if (hero != null) {
+                                    engine.selectHero(hero.id);
+                                    engine.focusOnLatLng(hero.location, zoom: max(engine.mapZoom, 7));
+                                  }
+                                } else if (alert.relatedEventId != null) {
+                                  final evt = engine.events.where((e) => e.id == alert.relatedEventId).firstOrNull;
+                                  if (evt != null) {
+                                    engine.selectEvent(evt.id);
+                                    engine.focusOnLatLng(evt.point, zoom: max(engine.mapZoom, 7));
+                                  }
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: AppColors.panelAlt,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: alert.color.withOpacity(0.35)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(alert.icon, color: alert.color, size: 16),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  alert.title,
+                                                  style: labelStyle(color: alert.color, size: 10.5, spacing: 1.2),
+                                                ),
+                                              ),
+                                              Text(
+                                                timeAgo(alert.timestamp),
+                                                style: labelStyle(color: AppColors.textFaint, size: 9, spacing: 0.3),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            alert.subtitle,
+                                            style: labelStyle(
+                                              color: AppColors.textPrimary,
+                                              size: 10.5,
+                                              spacing: 0.5,
+                                              weight: FontWeight.w400,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
           ),
         );
-      }).toList(),
+      },
     );
   }
 }
 
 // =====================================================================
-// FINDER SCREEN — real map is the primary visual element
+// BOUNDED ALERT OVERLAY (SINGLE COMPACT CARD + QUEUE COUNTER)
+// =====================================================================
+
+class _BoundedAlertOverlay extends StatelessWidget {
+  final AvengersFinderEngine engine;
+  const _BoundedAlertOverlay({required this.engine});
+
+  @override
+  Widget build(BuildContext context) {
+    final alert = engine.activeAlert;
+    if (alert == null) return const SizedBox.shrink();
+
+    final queuedCount = engine.queuedAlerts.length;
+    final animDuration = engine.settings.reducedMotion ? 50 : 300;
+
+    return AnimatedSwitcher(
+      duration: Duration(milliseconds: animDuration),
+      transitionBuilder: (child, animation) {
+        if (engine.settings.reducedMotion) {
+          return FadeTransition(opacity: animation, child: child);
+        }
+        final offsetAnim = Tween<Offset>(
+          begin: const Offset(0.0, -0.2),
+          end: Offset.zero,
+        ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+        return SlideTransition(
+          position: offsetAnim,
+          child: FadeTransition(opacity: animation, child: child),
+        );
+      },
+      child: Container(
+        key: ValueKey(alert.id),
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.panel.withOpacity(0.96),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: alert.color.withOpacity(0.65)),
+                boxShadow: [
+                  BoxShadow(color: alert.color.withOpacity(0.22), blurRadius: 10, offset: const Offset(0, 3)),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Icon(alert.icon, color: alert.color, size: 16),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        if (alert.relatedHeroId != null) {
+                          final h = engine.heroes.where((h) => h.id == alert.relatedHeroId).firstOrNull;
+                          if (h != null) engine.focusOnLatLng(h.location, zoom: max(engine.mapZoom, 7));
+                        } else if (alert.relatedEventId != null) {
+                          final e = engine.events.where((e) => e.id == alert.relatedEventId).firstOrNull;
+                          if (e != null) engine.focusOnLatLng(e.point, zoom: max(engine.mapZoom, 7));
+                        }
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(alert.title, style: labelStyle(color: alert.color, size: 10, spacing: 1.2)),
+                          Text(
+                            alert.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: labelStyle(
+                              color: AppColors.textPrimary,
+                              size: 9.5,
+                              spacing: 0.4,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => engine.dismissActiveAlert(),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.close_rounded, size: 14, color: AppColors.textFaint),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (queuedCount > 0) ...[
+              const SizedBox(height: 4),
+              GestureDetector(
+                onTap: () => _openAlertCenterSheet(context, engine),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.bgAlt.withOpacity(0.9),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.panelBorder),
+                  ),
+                  child: Text(
+                    '+$queuedCount MORE ALERTS',
+                    style: labelStyle(color: AppColors.gold, size: 8, spacing: 0.8),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// =====================================================================
+// FINDER SCREEN
 // =====================================================================
 
 class FinderScreen extends StatefulWidget {
@@ -2840,7 +3259,10 @@ class _FinderScreenState extends State<FinderScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
+          // Bounded live alert overlay area (does NOT push map layout or cover search bar)
+          _BoundedAlertOverlay(engine: engine),
+          const SizedBox(height: 4),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3117,7 +3539,7 @@ class _FinderScreenState extends State<FinderScreen> {
 }
 
 // =====================================================================
-// MARKER DETAIL SHEET — premium profile card
+// MARKER DETAIL SHEET
 // =====================================================================
 
 class MarkerDetailSheet extends StatelessWidget {
@@ -4383,7 +4805,7 @@ class SettingsScreen extends StatelessWidget {
                 HudPanel(
                   child: Column(
                     children: [
-                      _infoRow('VERSION', '2.0.0'),
+                      _infoRow('VERSION', '2.5.6'),
                       _divider(),
                       _infoRow('DIAGNOSTICS', engine.classifiedUnlocked ? 'UNLOCKED' : 'LOCKED'),
                     ],
