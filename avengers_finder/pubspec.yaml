@@ -1,7 +1,7 @@
 name: avengers_finder
 description: "Avengers Finder — simulated global hero intelligence network with a real-world tactical map."
 publish_to: 'none'
-version: 3.1.4+1
+version: 3.1.6+1
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

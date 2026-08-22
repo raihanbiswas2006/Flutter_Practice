@@ -2285,8 +2285,7 @@ class _HeroMapMarkerState extends State<_HeroMapMarker>
               shape: BoxShape.circle,
               border: Border.all(color: d.color, width: 2),
               boxShadow: [
-                BoxShadow(
-                    color: d.color.withValues(alpha: 0.5), blurRadius: 6)
+                BoxShadow(color: d.color.withValues(alpha: 0.5), blurRadius: 6)
               ],
             ),
             child: ClipOval(
@@ -2376,8 +2375,7 @@ class _EventMapMarkerState extends State<_EventMapMarker>
               height: size,
               decoration: BoxDecoration(
                 color: d.color,
-                border: Border.all(
-                    color: Colors.black.withValues(alpha: 0.4)),
+                border: Border.all(color: Colors.black.withValues(alpha: 0.4)),
                 boxShadow: isAnomaly
                     ? [
                         BoxShadow(
@@ -2938,7 +2936,9 @@ class _MainShellState extends State<MainShell> {
                   ),
                   Text(_titles[_tab],
                       style: labelStyle(
-                          color: AppColors.textPrimary, size: 13.5, spacing: 2.5)),
+                          color: AppColors.textPrimary,
+                          size: 13.5,
+                          spacing: 2.5)),
                 ],
               ),
             ),
@@ -3232,8 +3232,8 @@ class _HeaderAlertPreview extends StatelessWidget {
       child: Container(
         margin: const EdgeInsets.only(right: 6),
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-        constraints: const BoxConstraints(
-            maxWidth: 130, minHeight: 34, maxHeight: 34),
+        constraints:
+            const BoxConstraints(maxWidth: 130, minHeight: 34, maxHeight: 34),
         decoration: BoxDecoration(
           color: AppColors.panel.withValues(alpha: 0.95),
           borderRadius: BorderRadius.circular(8),
@@ -5879,8 +5879,7 @@ class _ClassifiedScreenState extends State<ClassifiedScreen>
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
                         child: HudPanel(
-                          borderColor:
-                              AppColors.gold.withValues(alpha: 0.25),
+                          borderColor: AppColors.gold.withValues(alpha: 0.25),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
