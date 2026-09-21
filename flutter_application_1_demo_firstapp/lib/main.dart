@@ -400,8 +400,8 @@ class DistrictCard extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(kRadiusLarge),
           onTap: onTap,
-          splashColor: item.accentColor.withOpacity(0.08),
-          highlightColor: item.accentColor.withOpacity(0.05),
+          splashColor: item.accentColor.withValues(alpha: 0.08),
+          highlightColor: item.accentColor.withValues(alpha: 0.05),
           child: Container(
             constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
             decoration: BoxDecoration(
@@ -417,7 +417,7 @@ class DistrictCard extends StatelessWidget {
                   width: 48,
                   height: 48,
                   decoration: BoxDecoration(
-                    color: item.accentColor.withOpacity(0.15),
+                    color: item.accentColor.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(kRadiusSmall),
                   ),
                   child: Icon(item.icon, color: item.accentColor, size: 24),
@@ -490,7 +490,7 @@ class DetailPage extends StatelessWidget {
               icon: const Icon(Icons.arrow_back_rounded),
               tooltip: 'Back',
               style: IconButton.styleFrom(
-                backgroundColor: Colors.black.withOpacity(0.25),
+                backgroundColor: Colors.black.withValues(alpha: 0.25),
                 foregroundColor: Colors.white,
               ),
               onPressed: () => Navigator.maybePop(context),
@@ -691,7 +691,7 @@ class _DetailHero extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Colors.transparent, Colors.black.withOpacity(0.55)],
+              colors: [Colors.transparent, Colors.black.withValues(alpha: 0.55)],
               stops: const [0.35, 1.0],
             ),
           ),
@@ -707,7 +707,7 @@ class _DetailHero extends StatelessWidget {
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w500,
-              color: Colors.white.withOpacity(0.9),
+              color: Colors.white.withValues(alpha: 0.9),
             ),
           ),
         ),
@@ -735,7 +735,7 @@ class _DetailHero extends StatelessWidget {
         child: Stack(
           alignment: Alignment.center,
           children: [
-            Icon(item.icon, size: 120, color: Colors.white.withOpacity(0.18)),
+            Icon(item.icon, size: 120, color: Colors.white.withValues(alpha: 0.18)),
             if (loading)
               const SizedBox(
                 width: 28,

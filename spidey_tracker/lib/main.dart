@@ -341,7 +341,7 @@ class HudPanel extends StatelessWidget {
         boxShadow: glow
             ? [
                 BoxShadow(
-                  color: AppColors.crimson.withOpacity(0.25),
+                  color: AppColors.crimson.withValues(alpha: 0.25),
                   blurRadius: 18,
                   spreadRadius: 1,
                 ),
@@ -506,7 +506,7 @@ class TacticalButton extends StatelessWidget {
     final enabled = onPressed != null;
     return Material(
       color: primary
-          ? (enabled ? AppColors.crimson : AppColors.crimson.withOpacity(0.4))
+          ? (enabled ? AppColors.crimson : AppColors.crimson.withValues(alpha: 0.4))
           : Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(2),
@@ -600,8 +600,8 @@ class RadarPainter extends CustomPainter {
           startAngle: 0,
           endAngle: pi / 2,
           colors: [
-            AppColors.crimson.withOpacity(0.35),
-            AppColors.crimson.withOpacity(0.0),
+            AppColors.crimson.withValues(alpha: 0.35),
+            AppColors.crimson.withValues(alpha: 0.0),
           ],
         ).createShader(Rect.fromCircle(center: center, radius: radius))
         ..style = PaintingStyle.fill;
@@ -631,7 +631,7 @@ class RadarPainter extends CustomPainter {
           : AppColors.warning;
 
       final glowPaint = Paint()
-        ..color = blipColor.withOpacity(0.35)
+        ..color = blipColor.withValues(alpha: 0.35)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
       canvas.drawCircle(blipOffset, 10, glowPaint);
 
@@ -683,7 +683,7 @@ class TacticalMapPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, bgPaint);
 
     final gridPaint = Paint()
-      ..color = Colors.white.withOpacity(0.05)
+      ..color = Colors.white.withValues(alpha: 0.05)
       ..strokeWidth = 1;
     const blocks = 8;
     for (int i = 1; i < blocks; i++) {
@@ -695,7 +695,7 @@ class TacticalMapPainter extends CustomPainter {
 
     if (trail.length > 1) {
       final trailPaint = Paint()
-        ..color = AppColors.crimson.withOpacity(0.5)
+        ..color = AppColors.crimson.withValues(alpha: 0.5)
         ..strokeWidth = 2
         ..style = PaintingStyle.stroke;
       final path = Path();
@@ -715,12 +715,12 @@ class TacticalMapPainter extends CustomPainter {
           Offset(trail.last.dx * size.width, trail.last.dy * size.height);
 
       final scanPaint = Paint()
-        ..color = AppColors.crimson.withOpacity(0.12)
+        ..color = AppColors.crimson.withValues(alpha: 0.12)
         ..style = PaintingStyle.fill;
       canvas.drawCircle(last, 34, scanPaint);
 
       final glowPaint = Paint()
-        ..color = AppColors.crimsonGlow.withOpacity(0.5)
+        ..color = AppColors.crimsonGlow.withValues(alpha: 0.5)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
       canvas.drawCircle(last, 8, glowPaint);
 
@@ -863,13 +863,13 @@ class _BootScreenState extends State<BootScreen>
                     boxShadow: [
                       BoxShadow(
                         color: AppColors.crimson
-                            .withOpacity(0.15 + glowValue * 0.2),
+                            .withValues(alpha: 0.15 + glowValue * 0.2),
                         blurRadius: 40 + glowValue * 20,
                         spreadRadius: 4,
                       ),
                     ],
                     border:
-                        Border.all(color: AppColors.crimson.withOpacity(0.6), width: 1.5),
+                        Border.all(color: AppColors.crimson.withValues(alpha: 0.6), width: 1.5),
                   ),
                   child: const Center(
                     child: Text(
@@ -1609,7 +1609,7 @@ class SettingsScreen extends StatelessWidget {
                 fontSize: 13,
                 letterSpacing: 1)),
         Switch(
-            value: value, onChanged: onChanged, activeColor: AppColors.crimson),
+            value: value, onChanged: onChanged, activeThumbColor: AppColors.crimson),
       ],
     );
   }
